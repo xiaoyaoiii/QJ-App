@@ -166,6 +166,32 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions")
     suspend fun getAllRawTransactions(): List<TransactionEntity>
 
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM transactions
+        WHERE (:ledgerId <= 0 OR ledgerId = :ledgerId)
+        ORDER BY occurredAt DESC, id DESC
+        """
+    )
+    suspend fun getTransactionsWithDetailsForExport(ledgerId: Long): List<TransactionWithDetails>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM transactions
+        WHERE (:ledgerId <= 0 OR ledgerId = :ledgerId)
+          AND occurredAt >= :startMillis
+          AND occurredAt < :endMillis
+        ORDER BY occurredAt DESC, id DESC
+        """
+    )
+    suspend fun getTransactionsWithDetailsInPeriodSnapshot(
+        ledgerId: Long,
+        startMillis: Long,
+        endMillis: Long
+    ): List<TransactionWithDetails>
+
     @Query("SELECT COALESCE(SUM(amountCents), 0) FROM transactions WHERE relatedTransactionId = :originalTxId AND type = 'REFUND'")
     suspend fun getTotalRefundedCentsFor(originalTxId: Long): Long
 

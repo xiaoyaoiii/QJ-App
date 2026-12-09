@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,8 +8,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-val localCustomBuildRoot = file("F:/apps/android-dev/suzhang-build")
-if (localCustomBuildRoot.parentFile?.exists() == true) {
+val isWindowsHost = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+val localCustomBuildRoot = if (isWindowsHost) File("F:/apps/android-dev/suzhang-build") else null
+if (localCustomBuildRoot != null && localCustomBuildRoot.parentFile?.exists() == true) {
     layout.buildDirectory.set(File(localCustomBuildRoot, "app"))
 }
 
@@ -19,8 +22,8 @@ android {
         applicationId = "com.suzhang.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "V1"
+        versionCode = 4
+        versionName = "V1.1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -35,7 +38,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Use debug signing config for convenient direct personal APK install in early stages
             signingConfig = signingConfigs.getByName("debug")
         }
         debug {
@@ -64,10 +66,10 @@ android {
     }
 }
 
-val schemaDir = if (localCustomBuildRoot.parentFile?.exists() == true) {
+val schemaDir = if (localCustomBuildRoot != null && localCustomBuildRoot.parentFile?.exists() == true) {
     File(localCustomBuildRoot, "schemas").absolutePath
 } else {
-    "$projectDir/schemas"
+    File(projectDir, "schemas").absolutePath
 }
 
 ksp {
@@ -95,16 +97,12 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.8.5")
     implementation("com.google.android.material:material:1.12.0")
 
-    // Room Local SQLite
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
 
-    // DataStore Preferences
     implementation("androidx.datastore:datastore-preferences:1.1.1")
-
-    // Kotlinx Serialization (for backup/import rules)
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")

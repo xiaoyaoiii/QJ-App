@@ -6,6 +6,9 @@ on:
     tags: [ "V*", "v*" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,8 +29,20 @@ jobs:
       - name: Build Release APK
         run: ./gradlew assembleRelease --no-daemon
 
+      - name: Rename output APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*.apk dist/轻记-${GITHUB_REF_NAME}.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: QingJi-APK
-          path: app/build/outputs/apk/release/*.apk
+          path: dist/*.apk
+
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true

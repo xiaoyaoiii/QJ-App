@@ -1,6 +1,7 @@
 package com.suzhang.app.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.suzhang.app.data.local.AppDatabase
@@ -20,7 +21,12 @@ import com.suzhang.app.data.preferences.UserPreferencesRepository
 import com.suzhang.app.data.preferences.UserPrefs
 import com.suzhang.app.data.repository.BookkeepingRepository
 import com.suzhang.app.domain.capture.TransactionDraft
+import com.suzhang.app.util.CsvBillManager
+import com.suzhang.app.util.CsvExportScope
+import com.suzhang.app.util.CsvImportSummary
 import com.suzhang.app.util.DateUtils
+import com.suzhang.app.util.GitHubUpdateChecker
+import com.suzhang.app.util.GitHubVersionInfo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -837,5 +843,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTag(tag: TagEntity) {
         viewModelScope.launch { repository.deleteTag(tag) }
+    }
+
+    // --- V1.1: CSV 账单导出与导入 ---
+    fun exportBillsToCsvUri(
+        uri: Uri,
+        scopeType: CsvExportScope,
+        onResult: (Result<Int>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = runCatching {
+                val state = uiState.value
+                val targetLedgerId = when (scopeType) {
+                    CsvExportScope.ALL_LEDGERS -> UserPreferencesRepository.ALL_LEDGERS_ID
+                    CsvExportScope.CURRENT_LEDGER -> state.selectedLedgerId
+                    CsvExportScope.CURRENT_MONTH -> state.selectedLedgerId
+                }
+                val list = if (scopeType == CsvExportScope.CURRENT_MONTH) {
+                    val (startM, endM) = DateUtils.yearMonthRangeMillis(state.currentYearMonth)
+                    db.transactionDao().getTransactionsWithDetailsInPeriodSnapshot(targetLedgerId, startM, endM)
+                } else {
+                    db.transactionDao().getTransactionsWithDetailsForExport(targetLedgerId)
+                }
+                val ledgersMap = state.ledgers.associateBy { it.id }
+                val app = getApplication<Application>()
+                val outStream = app.contentResolver.openOutputStream(uri, "wt")
+                    ?: app.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("无法打开目标文件写入流")
+                CsvBillManager.exportToStream(
+                    outputStream = outStream,
+                    transactions = list,
+                    ledgersMap = ledgersMap,
+                    categoriesMap = state.allCategoriesMap
+                )
+            }
+            onResult(res)
+        }
+    }
+
+    fun importBillsFromCsvUri(
+        uri: Uri,
+        syncAccountBalance: Boolean,
+        onResult: (Result<CsvImportSummary>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val inStream = app.contentResolver.openInputStream(uri)
+            if (inStream == null) {
+                onResult(Result.failure(Exception("无法读取所选文件")))
+                return@launch
+            }
+            val fallbackLedgerId = uiState.value.activeWriteLedger?.id ?: 1L
+            val res = CsvBillManager.importFromStream(
+                inputStream = inStream,
+                db = db,
+                fallbackLedgerId = fallbackLedgerId,
+                syncAccountBalance = syncAccountBalance
+            )
+            onResult(res)
+        }
+    }
+
+    // --- V1.1: GitHub 最新版本检查 ---
+    fun checkGitHubUpdate(onResult: (Result<GitHubVersionInfo>) -> Unit) {
+        viewModelScope.launch {
+            val res = GitHubUpdateChecker.checkLatestVersion()
+            onResult(res)
+        }
     }
 }

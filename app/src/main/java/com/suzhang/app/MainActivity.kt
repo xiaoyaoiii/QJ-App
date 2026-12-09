@@ -249,7 +249,10 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onArchiveCategory = viewModel::archiveCategory,
                                 onCreateTag = { name -> viewModel.createTag(name) },
-                                onDeleteTag = viewModel::deleteTag
+                                onDeleteTag = viewModel::deleteTag,
+                                onExportCsv = viewModel::exportBillsToCsvUri,
+                                onImportCsv = viewModel::importBillsFromCsvUri,
+                                onCheckGitHubUpdate = viewModel::checkGitHubUpdate
                             )
                         }
                     }
