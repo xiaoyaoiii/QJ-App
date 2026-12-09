@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FilterList
@@ -64,6 +65,7 @@ import com.suzhang.app.ui.components.WeReadCapsuleChip
 import com.suzhang.app.ui.components.WeReadSearchCapsule
 import com.suzhang.app.ui.components.WeReadThinDivider
 import com.suzhang.app.ui.components.WeReadWhiteCard
+import com.suzhang.app.ui.components.WeReadYearMonthBar
 import com.suzhang.app.ui.theme.LocalCurrencySymbol
 import com.suzhang.app.ui.theme.TabularNumberStyles
 import com.suzhang.app.ui.theme.WeReadBackground
@@ -87,6 +89,7 @@ fun LedgerFeedScreen(
     onCreateLedger: (String, LedgerTemplateType) -> Unit,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
+    onSelectYearMonth: (java.time.YearMonth) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onUpdateFilterSpec: (TransactionFilterSpec) -> Unit,
     onResetFilters: () -> Unit,
@@ -94,6 +97,7 @@ fun LedgerFeedScreen(
     onToggleHideAmounts: () -> Unit,
     onOpenQuickAdd: () -> Unit,
     onEditTransaction: (TransactionWithDetails) -> Unit,
+    onDuplicateTransaction: (TransactionWithDetails) -> Unit,
     onDeleteTransaction: (Long) -> Unit,
     onRecordRefund: (TransactionWithDetails, Long, Long, String) -> Unit
 ) {
@@ -198,39 +202,13 @@ fun LedgerFeedScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(WeReadSurfaceGray)
-                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ChevronLeft,
-                                contentDescription = "上个月",
-                                tint = WeReadTextSecondary,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onPreviousMonth)
-                            )
-                            Text(
-                                text = "${uiState.currentYearMonth.year}年${uiState.currentYearMonth.monthValue}月",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = WeReadTextPrimary,
-                                modifier = Modifier.padding(horizontal = 6.dp)
-                            )
-                            Icon(
-                                imageVector = Icons.Outlined.ChevronRight,
-                                contentDescription = "下个月",
-                                tint = WeReadTextSecondary,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onNextMonth)
-                            )
-                        }
+                        WeReadYearMonthBar(
+                            currentYearMonth = uiState.currentYearMonth,
+                            onPreviousMonth = onPreviousMonth,
+                            onNextMonth = onNextMonth,
+                            onSelectYearMonth = onSelectYearMonth,
+                            pillBackground = WeReadSurfaceGray
+                        )
 
                         Spacer(modifier = Modifier.weight(1f))
 
@@ -688,13 +666,24 @@ fun LedgerFeedScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (tx.type == TransactionType.EXPENSE || tx.type == TransactionType.INCOME || tx.type == TransactionType.TRANSFER) {
                         ActionPillButton(
+                            icon = Icons.Outlined.ContentCopy,
+                            text = "复制再记",
+                            modifier = Modifier.weight(1f),
+                            tint = WeReadBlue,
+                            onClick = {
+                                val target = item
+                                inspectingTx = null
+                                onDuplicateTransaction(target)
+                            }
+                        )
+                        ActionPillButton(
                             icon = Icons.Outlined.Edit,
                             text = "编辑",
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(0.9f),
                             onClick = {
                                 val target = item
                                 inspectingTx = null
@@ -705,8 +694,8 @@ fun LedgerFeedScreen(
                     if (tx.type == TransactionType.EXPENSE) {
                         ActionPillButton(
                             icon = Icons.Outlined.Replay,
-                            text = "退款冲销",
-                            modifier = Modifier.weight(1f),
+                            text = "退款",
+                            modifier = Modifier.weight(0.9f),
                             tint = WeReadBlue,
                             onClick = {
                                 val target = item
@@ -718,7 +707,7 @@ fun LedgerFeedScreen(
                     ActionPillButton(
                         icon = Icons.Outlined.DeleteOutline,
                         text = "删除",
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(0.9f),
                         tint = WeReadDangerRed,
                         onClick = {
                             val id = tx.id

@@ -22,6 +22,14 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.abs
 
+/**
+ * 删除账单后的内存快照，用于支持 4 秒底部「撤销（Undo）」100% 无损恢复。
+ */
+data class DeletedTransactionBackup(
+    val entity: TransactionEntity,
+    val tagIds: List<Long>
+)
+
 class BookkeepingRepository(private val db: AppDatabase) {
 
     private val ledgerDao = db.ledgerDao()
@@ -63,9 +71,6 @@ class BookkeepingRepository(private val db: AppDatabase) {
         }
     }
 
-    /**
-     * 设置或清除预算（categoryId == null 代表账本自然月总预算；limitCents <= 0 时清除该项预算）。
-     */
     suspend fun saveOrClearBudget(
         ledgerId: Long,
         categoryId: Long?,
@@ -134,15 +139,77 @@ class BookkeepingRepository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun deleteTransactionById(transactionId: Long) {
-        db.withTransaction {
-            val existing = transactionDao.getTransactionById(transactionId) ?: return@withTransaction
+    /**
+     * 删除账单并返回备份对象，支持一键撤销（Undo）恢复原账单与账户余额。
+     */
+    suspend fun deleteTransactionWithUndoBackup(transactionId: Long): DeletedTransactionBackup? {
+        return db.withTransaction {
+            val existing = transactionDao.getTransactionById(transactionId) ?: return@withTransaction null
+            val tagIds = transactionDao.getTagIdsForTransaction(transactionId)
             if (existing.type != TransactionType.ADJUSTMENT) {
                 applyAccountBalanceDelta(existing, reverse = true)
             }
             transactionDao.clearTagsForTransaction(transactionId)
             transactionDao.deleteTransaction(existing)
+            DeletedTransactionBackup(entity = existing, tagIds = tagIds)
         }
+    }
+
+    suspend fun restoreDeletedTransaction(backup: DeletedTransactionBackup): Long {
+        return db.withTransaction {
+            val insertedId = transactionDao.insertTransaction(backup.entity.copy(id = 0L))
+            if (backup.entity.type != TransactionType.ADJUSTMENT) {
+                applyAccountBalanceDelta(backup.entity.copy(id = insertedId), reverse = false)
+            }
+            if (backup.tagIds.isNotEmpty()) {
+                transactionDao.insertTransactionTagRefs(
+                    backup.tagIds.distinct().map { TransactionTagCrossRef(insertedId, it) }
+                )
+            }
+            insertedId
+        }
+    }
+
+    /**
+     * 「复制再记一笔」：将任意历史账单以当前时间一键复刻入账，并自动同步账户余额。
+     */
+    suspend fun duplicateTransactionAsNow(original: TransactionWithDetails): Long {
+        val tx = original.transaction
+        val draft = TransactionDraft(
+            ledgerId = tx.ledgerId,
+            type = tx.type,
+            amountCents = tx.amountCents,
+            categoryId = tx.categoryId,
+            accountId = tx.accountId,
+            targetAccountId = tx.targetAccountId,
+            tagIds = original.tags.map { it.id },
+            occurredAt = System.currentTimeMillis(),
+            note = tx.note,
+            excludeFromStats = tx.excludeFromStats
+        )
+        return saveOrUpdateTransaction(draft)
+    }
+
+    /**
+     * 查询当前选中分类（含其下属二级子类）最常使用的前 5 个历史备注词，供记账面板免打字一键点选。
+     */
+    suspend fun getTopHistoricalNotesForCategory(
+        categoryIds: List<Long>
+    ): List<String> {
+        if (categoryIds.isEmpty()) return emptyList()
+        val rawNotes = transactionDao.getRecentNotesForCategories(categoryIds)
+        if (rawNotes.isEmpty()) return emptyList()
+
+        val freqMap = LinkedHashMap<String, Int>()
+        for (n in rawNotes) {
+            val clean = n.trim()
+            if (clean.isEmpty() || clean.length > 18 || clean == "余额调整支出") continue
+            freqMap[clean] = (freqMap[clean] ?: 0) + 1
+        }
+        return freqMap.entries
+            .sortedByDescending { it.value }
+            .take(6)
+            .map { it.key }
     }
 
     suspend fun calibrateAccountBalance(
@@ -181,14 +248,11 @@ class BookkeepingRepository(private val db: AppDatabase) {
         }
     }
 
-    /**
-     * 设置页实用辅助：一键生成贴近真实生活的当月示例流水与预算，方便立即预览环形下钻图、趋势图和账单日历效果。
-     */
     suspend fun populateDemoSampleData(targetLedgerId: Long) {
         db.withTransaction {
             val ledgerId = if (targetLedgerId > 0L) targetLedgerId else (ledgerDao.getAllLedgers().firstOrNull()?.id ?: return@withTransaction)
             val cats = categoryDao.getCategoriesByLedger(ledgerId)
-            val accounts = accountDao.getAllAccounts()
+            val accounts = accountDao.getAllAccounts().filter { !it.isArchived }
             val tags = tagDao.getAllTags()
             if (cats.isEmpty() || accounts.isEmpty()) return@withTransaction
 
@@ -222,7 +286,7 @@ class BookkeepingRepository(private val db: AppDatabase) {
             samples.forEach { saveOrUpdateTransaction(it) }
 
             val ym = today.year * 100 + today.monthValue
-            saveOrClearBudget(ledgerId, null, ym, 450000L) // 月总预算 4500 元
+            saveOrClearBudget(ledgerId, null, ym, 450000L)
             val diningParent = cats.firstOrNull { it.parentId == null && it.name.contains("餐饮") }
             if (diningParent != null) {
                 saveOrClearBudget(ledgerId, diningParent.id, ym, 120000L)
@@ -230,9 +294,6 @@ class BookkeepingRepository(private val db: AppDatabase) {
         }
     }
 
-    /**
-     * 清空所有流水并将各账户余额归零（保留用户的账本、自定义分类与标签）。
-     */
     suspend fun clearAllTransactionsAndResetBalances() {
         db.withTransaction {
             transactionDao.deleteAllTransactionTags()
@@ -271,6 +332,7 @@ class BookkeepingRepository(private val db: AppDatabase) {
         }
     }
 
+    // --- 账本增删改与拖拽排序 ---
     suspend fun createLedgerWithTemplate(
         name: String,
         template: LedgerTemplateType,
@@ -292,16 +354,65 @@ class BookkeepingRepository(private val db: AppDatabase) {
         }
     }
 
-    suspend fun renameLedger(ledger: LedgerEntity, newName: String) {
-        ledgerDao.updateLedger(ledger.copy(name = newName.trim()))
+    suspend fun updateLedgerDetails(
+        ledgerId: Long,
+        newName: String,
+        newIconKey: String,
+        newColorIndex: Int
+    ) {
+        val existing = ledgerDao.getLedgerById(ledgerId) ?: return
+        ledgerDao.updateLedger(
+            existing.copy(
+                name = newName.trim().ifEmpty { existing.name },
+                iconKey = newIconKey,
+                colorIndex = newColorIndex
+            )
+        )
     }
 
+    suspend fun reorderLedgers(orderedIds: List<Long>) {
+        db.withTransaction {
+            val all = ledgerDao.getAllLedgers().associateBy { it.id }
+            val updated = orderedIds.mapIndexedNotNull { idx, id ->
+                all[id]?.copy(sortOrder = idx)
+            }
+            if (updated.isNotEmpty()) {
+                ledgerDao.updateLedgers(updated)
+            }
+        }
+    }
+
+    suspend fun deleteCustomLedger(ledgerId: Long): Boolean {
+        return db.withTransaction {
+            val all = ledgerDao.getAllLedgers()
+            if (all.size <= 1) return@withTransaction false
+            val target = all.firstOrNull { it.id == ledgerId } ?: return@withTransaction false
+            if (target.isDefault) return@withTransaction false
+
+            // 回滚该账本内流水的账户余额变动后删除流水、预算、分类及账本本体
+            val txs = transactionDao.getTransactionsWithDetailsForExport(ledgerId)
+            txs.forEach { item ->
+                if (item.transaction.type != TransactionType.ADJUSTMENT) {
+                    applyAccountBalanceDelta(item.transaction, reverse = true)
+                }
+                transactionDao.clearTagsForTransaction(item.transaction.id)
+            }
+            transactionDao.deleteTransactionsByLedger(ledgerId)
+            budgetDao.deleteBudgetsByLedger(ledgerId)
+            categoryDao.deleteCategoriesByLedger(ledgerId)
+            ledgerDao.deleteLedgerById(ledgerId)
+            true
+        }
+    }
+
+    // --- 资金账户与信用账户完整增删改与拖拽排序 ---
     suspend fun createAccount(
         name: String,
         accountType: AccountType,
         initialBalanceCents: Long,
         iconKey: String,
         colorIndex: Int,
+        note: String = "",
         includeInNetWorth: Boolean = true
     ): Long {
         val count = accountDao.getAllAccounts().size
@@ -310,6 +421,7 @@ class BookkeepingRepository(private val db: AppDatabase) {
                 name = name.trim(),
                 accountType = accountType,
                 balanceCents = initialBalanceCents,
+                note = note.trim(),
                 iconKey = iconKey,
                 colorIndex = colorIndex,
                 includeInNetWorth = includeInNetWorth,
@@ -318,6 +430,104 @@ class BookkeepingRepository(private val db: AppDatabase) {
         )
     }
 
+    suspend fun updateAccountDetails(
+        accountId: Long,
+        name: String,
+        accountType: AccountType,
+        iconKey: String,
+        colorIndex: Int,
+        note: String,
+        includeInNetWorth: Boolean
+    ) {
+        val existing = accountDao.getAccountById(accountId) ?: return
+        accountDao.updateAccount(
+            existing.copy(
+                name = name.trim().ifEmpty { existing.name },
+                accountType = accountType,
+                iconKey = iconKey,
+                colorIndex = colorIndex,
+                note = note.trim(),
+                includeInNetWorth = includeInNetWorth
+            )
+        )
+    }
+
+    suspend fun reorderAccounts(orderedIds: List<Long>) {
+        db.withTransaction {
+            val all = accountDao.getAllAccounts().associateBy { it.id }
+            val updated = orderedIds.mapIndexedNotNull { idx, id ->
+                all[id]?.copy(sortOrder = idx)
+            }
+            if (updated.isNotEmpty()) {
+                accountDao.updateAccounts(updated)
+            }
+        }
+    }
+
+    suspend fun countTransactionsForAccount(accountId: Long): Int {
+        return transactionDao.countTransactionsForAccount(accountId)
+    }
+
+    suspend fun archiveAccount(accountId: Long) {
+        val existing = accountDao.getAccountById(accountId) ?: return
+        accountDao.updateAccount(existing.copy(isArchived = true))
+    }
+
+    /**
+     * 彻底删除账户：
+     * - 若指定了 migrateToAccountId：将该账户名下所有历史账单平滑迁移至目标账户，随后删除原账户（零账单丢失）；
+     * - 若 migrateToAccountId == null：连同该账户关联的账单一并清理后删除账户。
+     */
+    suspend fun deleteAccountPermanently(
+        accountId: Long,
+        migrateToAccountId: Long?
+    ) {
+        db.withTransaction {
+            val relatedTxs = transactionDao.getRawTransactionsByAccount(accountId)
+            if (migrateToAccountId != null && migrateToAccountId != accountId) {
+                // 先回滚旧账户影响，迁移账户归属后再对新目标账户施加对应余额变动（跳过自我同账户转账）
+                for (tx in relatedTxs) {
+                    val newSrc = if (tx.accountId == accountId) migrateToAccountId else tx.accountId
+                    val newDst = if (tx.targetAccountId == accountId) migrateToAccountId else tx.targetAccountId
+                    if (tx.type == TransactionType.TRANSFER && newSrc == newDst) {
+                        transactionDao.clearTagsForTransaction(tx.id)
+                        transactionDao.deleteTransaction(tx)
+                    } else {
+                        val migratedTx = tx.copy(accountId = newSrc, targetAccountId = newDst)
+                        transactionDao.updateTransaction(migratedTx)
+                        if (tx.accountId == accountId && tx.type != TransactionType.ADJUSTMENT) {
+                            // 对目标账户同步账面增量
+                            val delta = when (tx.type) {
+                                TransactionType.EXPENSE, TransactionType.TRANSFER -> -tx.amountCents
+                                TransactionType.INCOME, TransactionType.REFUND -> +tx.amountCents
+                                TransactionType.ADJUSTMENT -> 0L
+                            }
+                            val targetAcc = accountDao.getAccountById(migrateToAccountId)
+                            if (targetAcc != null && delta != 0L) {
+                                val nextBal = if (targetAcc.accountType == AccountType.DEBIT) {
+                                    targetAcc.balanceCents + delta
+                                } else {
+                                    targetAcc.balanceCents - delta
+                                }
+                                accountDao.updateBalance(migrateToAccountId, nextBal)
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (tx in relatedTxs) {
+                    if (tx.type != TransactionType.ADJUSTMENT) {
+                        applyAccountBalanceDelta(tx, reverse = true)
+                    }
+                    transactionDao.clearTagsForTransaction(tx.id)
+                    transactionDao.deleteTransaction(tx)
+                }
+            }
+            accountDao.deleteAccountById(accountId)
+        }
+    }
+
+    // --- 一级与二级分类管理、编辑与拖拽排序 ---
     suspend fun createCategory(
         ledgerId: Long,
         parentId: Long?,
@@ -341,10 +551,49 @@ class BookkeepingRepository(private val db: AppDatabase) {
         )
     }
 
+    suspend fun updateCategoryDetails(
+        categoryId: Long,
+        newName: String,
+        newIconKey: String,
+        newColorIndex: Int
+    ) {
+        db.withTransaction {
+            val existing = categoryDao.getCategoryById(categoryId) ?: return@withTransaction
+            val updated = existing.copy(
+                name = newName.trim().ifEmpty { existing.name },
+                iconKey = newIconKey,
+                colorIndex = newColorIndex
+            )
+            categoryDao.updateCategory(updated)
+            // 若修改的是一级大类配色/图标，同步更新其下属二级子类的默认配色，保持视觉统一
+            if (existing.parentId == null) {
+                val children = categoryDao.getCategoriesByLedger(existing.ledgerId)
+                    .filter { it.parentId == existing.id }
+                    .map { it.copy(colorIndex = newColorIndex, iconKey = newIconKey) }
+                if (children.isNotEmpty()) {
+                    categoryDao.updateCategories(children)
+                }
+            }
+        }
+    }
+
+    suspend fun reorderCategories(ledgerId: Long, orderedIds: List<Long>) {
+        db.withTransaction {
+            val map = categoryDao.getCategoriesByLedger(ledgerId).associateBy { it.id }
+            val updated = orderedIds.mapIndexedNotNull { index, id ->
+                map[id]?.copy(sortOrder = index)
+            }
+            if (updated.isNotEmpty()) {
+                categoryDao.updateCategories(updated)
+            }
+        }
+    }
+
     suspend fun archiveCategory(categoryId: Long) {
         categoryDao.archiveCategoryTree(categoryId)
     }
 
+    // --- 标签管理 ---
     suspend fun createTag(name: String, colorIndex: Int = 1): Long {
         val trimmed = name.trim().removePrefix("#")
         if (trimmed.isEmpty()) return 0L

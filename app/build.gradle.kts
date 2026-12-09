@@ -32,7 +32,7 @@ fun computeSemanticVersionCode(verName: String): Int {
     return (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
 }
 
-val appVersionName = "V1.1.2"
+val appVersionName = "V1.2"
 val appVersionCode = computeSemanticVersionCode(appVersionName)
 
 // 读取本地 keystore.properties（UTF-8 BOM 安全解析）或 GitHub Actions 环境变量中的统一正式签名配置

@@ -18,14 +18,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -190,4 +200,173 @@ fun WeReadThinDivider(modifier: Modifier = Modifier) {
         thickness = 0.5.dp,
         color = WeReadDivider
     )
+}
+
+/**
+ * 通用年月切换胶囊 + 点击弹出「年月快速跳转」+ 非当月时自动显示「回本月」快捷按钮。
+ */
+@Composable
+fun WeReadYearMonthBar(
+    currentYearMonth: java.time.YearMonth,
+    onPreviousMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onSelectYearMonth: (java.time.YearMonth) -> Unit,
+    pillBackground: Color = WeReadSurfaceGray
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    val nowYm = remember { java.time.YearMonth.now() }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(pillBackground)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ChevronLeft,
+                contentDescription = "上个月",
+                tint = WeReadTextSecondary,
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onPreviousMonth)
+            )
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { showPicker = true }
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${currentYearMonth.year}年${currentYearMonth.monthValue}月",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = WeReadTextPrimary
+                )
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "快速选择年月",
+                    tint = WeReadTextSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Icon(
+                imageVector = Icons.Outlined.ChevronRight,
+                contentDescription = "下个月",
+                tint = WeReadTextSecondary,
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onNextMonth)
+            )
+        }
+
+        if (currentYearMonth != nowYm) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(WeReadBlueSoft)
+                    .clickable { onSelectYearMonth(nowYm) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "回本月",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = WeReadBlue
+                )
+            }
+        }
+    }
+
+    if (showPicker) {
+        var browsingYear by remember(currentYearMonth) { mutableIntStateOf(currentYearMonth.year) }
+        AlertDialog(
+            onDismissRequest = { showPicker = false },
+            containerColor = WeReadCard,
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { browsingYear -= 1 }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.ChevronLeft, contentDescription = "上一年", tint = WeReadTextPrimary)
+                    }
+                    Text("${browsingYear}年", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = WeReadTextPrimary)
+                    IconButton(onClick = { browsingYear += 1 }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.ChevronRight, contentDescription = "下一年", tint = WeReadTextPrimary)
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (r in 0 until 3) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            for (c in 1..4) {
+                                val m = r * 4 + c
+                                val candidate = java.time.YearMonth.of(browsingYear, m)
+                                val isChosen = candidate == currentYearMonth
+                                val isCurrentRealMonth = candidate == nowYm
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            when {
+                                                isChosen -> WeReadBlue
+                                                isCurrentRealMonth -> WeReadBlueSoft
+                                                else -> WeReadSurfaceGray
+                                            }
+                                        )
+                                        .clickable {
+                                            onSelectYearMonth(candidate)
+                                            showPicker = false
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${m}月",
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isChosen || isCurrentRealMonth) FontWeight.Bold else FontWeight.Medium,
+                                        color = when {
+                                            isChosen -> Color.White
+                                            isCurrentRealMonth -> WeReadBlue
+                                            else -> WeReadTextPrimary
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSelectYearMonth(nowYm)
+                        showPicker = false
+                    }
+                ) {
+                    Text("回到本月", color = WeReadBlue, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPicker = false }) {
+                    Text("关闭", color = WeReadTextSecondary)
+                }
+            }
+        )
+    }
 }

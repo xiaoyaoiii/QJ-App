@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,10 +36,12 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
@@ -70,12 +74,14 @@ import androidx.compose.ui.unit.sp
 import com.suzhang.app.BuildConfig
 import com.suzhang.app.data.local.entity.CategoryEntity
 import com.suzhang.app.data.local.entity.CategoryType
+import com.suzhang.app.data.local.entity.LedgerEntity
 import com.suzhang.app.data.local.entity.LedgerTemplateType
 import com.suzhang.app.data.local.entity.TagEntity
 import com.suzhang.app.data.preferences.AppFontScale
 import com.suzhang.app.data.preferences.AppFontStyle
 import com.suzhang.app.ui.MainUiState
 import com.suzhang.app.ui.components.AvatarHelper
+import com.suzhang.app.ui.components.DraggableHandleColumn
 import com.suzhang.app.ui.components.MinimalIconBadge
 import com.suzhang.app.ui.components.MinimalIconCatalog
 import com.suzhang.app.ui.components.UserAvatarView
@@ -128,7 +134,12 @@ fun MineScreen(
     onClearAllTransactions: () -> Unit,
     onCreateLedger: (String, LedgerTemplateType) -> Unit,
     onSelectLedger: (Long) -> Unit,
+    onUpdateLedger: (Long, String, String, Int) -> Unit,
+    onReorderLedgers: (List<Long>) -> Unit,
+    onDeleteLedger: (Long) -> Unit,
     onCreateCategory: (Long, Long?, CategoryType, String, String, Int) -> Unit,
+    onUpdateCategory: (Long, String, String, Int) -> Unit,
+    onReorderCategories: (Long, List<Long>) -> Unit,
     onArchiveCategory: (Long) -> Unit,
     onCreateTag: (String) -> Unit,
     onDeleteTag: (TagEntity) -> Unit,
@@ -156,6 +167,7 @@ fun MineScreen(
     var showEditProfileSheet by remember { mutableStateOf(false) }
     var showBudgetSheet by remember { mutableStateOf(false) }
     var showCsvSheet by remember { mutableStateOf(false) }
+    var showLedgerManagerSheet by remember { mutableStateOf(false) }
     var showCreateLedgerDialog by remember { mutableStateOf(false) }
     var showCategoryManagerSheet by remember { mutableStateOf(false) }
     var showTagManagerSheet by remember { mutableStateOf(false) }
@@ -498,7 +510,7 @@ fun MineScreen(
                         title = "多账本",
                         subtitle = "${uiState.ledgers.size} 个 · $activeLedgerName",
                         modifier = Modifier.weight(1f),
-                        onClick = { showCreateLedgerDialog = true }
+                        onClick = { showLedgerManagerSheet = true }
                     )
                     MineGridMiniCard(
                         iconKey = "dining",
@@ -1103,6 +1115,208 @@ fun MineScreen(
         )
     }
 
+    // --- 多账本管理抽屉（切换 / 手柄拖拽排序 / 编辑改名改图标 / 删除非默认账本 / 新建） ---
+    if (showLedgerManagerSheet) {
+        var isSortingLedgers by remember { mutableStateOf(false) }
+        var editingLedger by remember { mutableStateOf<LedgerEntity?>(null) }
+        var confirmingDeleteLedger by remember { mutableStateOf<LedgerEntity?>(null) }
+
+        ModalBottomSheet(
+            onDismissRequest = { showLedgerManagerSheet = false },
+            containerColor = WeReadCard,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "多账本管理",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (uiState.ledgers.size >= 2) {
+                        WeReadCapsuleChip(
+                            text = if (isSortingLedgers) "完成排序" else "⇅ 排序",
+                            selected = isSortingLedgers,
+                            onClick = { isSortingLedgers = !isSortingLedgers }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    WeReadCapsuleChip(
+                        text = "+ 新建账本",
+                        selected = true,
+                        onClick = { showCreateLedgerDialog = true }
+                    )
+                }
+
+                if (isSortingLedgers) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        DraggableHandleColumn(
+                            items = uiState.ledgers,
+                            keySelector = { it.id },
+                            onOrderCommitted = onReorderLedgers
+                        ) { ledger ->
+                            MinimalIconBadge(ledger.iconKey, ledger.colorIndex, size = 32.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(ledger.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        uiState.ledgers.forEach { ledger ->
+                            val isCur = uiState.selectedLedgerId == ledger.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isCur) WeReadBlueSoft else WeReadBackground)
+                                    .clickable {
+                                        onSelectLedger(ledger.id)
+                                        showLedgerManagerSheet = false
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                MinimalIconBadge(ledger.iconKey, ledger.colorIndex, size = 36.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(ledger.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = if (ledger.isDefault) "默认主账本" else "自定义场景账本",
+                                        fontSize = 11.sp,
+                                        color = WeReadTextTertiary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { editingLedger = ledger },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = "编辑账本", tint = WeReadTextSecondary, modifier = Modifier.size(17.dp))
+                                }
+                                if (!ledger.isDefault) {
+                                    IconButton(
+                                        onClick = { confirmingDeleteLedger = ledger },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除账本", tint = WeReadDangerRed, modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
+
+        if (editingLedger != null) {
+            val target = editingLedger!!
+            var lName by remember(target) { mutableStateOf(target.name) }
+            var lIcon by remember(target) { mutableStateOf(target.iconKey) }
+            var lColor by remember(target) { mutableIntStateOf(target.colorIndex) }
+
+            AlertDialog(
+                onDismissRequest = { editingLedger = null },
+                containerColor = WeReadCard,
+                title = { Text("编辑账本", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = lName,
+                            onValueChange = { lName = it },
+                            label = { Text("账本名称") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PastelBadgeColors.indices.forEach { idx ->
+                                MinimalIconBadge(
+                                    iconKey = lIcon,
+                                    colorIndex = idx,
+                                    size = 32.dp,
+                                    selected = lColor == idx,
+                                    modifier = Modifier.clickable { lColor = idx }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("book", "flight", "home", "dining", "shopping", "study", "wallet", "gift").forEach { k ->
+                                val item = MinimalIconCatalog.allItems.firstOrNull { it.key == k }
+                                if (item != null) {
+                                    WeReadCapsuleChip(
+                                        text = item.label,
+                                        selected = lIcon == item.key,
+                                        onClick = { lIcon = item.key }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (lName.isNotBlank()) {
+                                onUpdateLedger(target.id, lName, lIcon, lColor)
+                                editingLedger = null
+                            }
+                        }
+                    ) { Text("保存", color = WeReadBlue, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingLedger = null }) { Text("取消", color = WeReadTextSecondary) }
+                }
+            )
+        }
+
+        if (confirmingDeleteLedger != null) {
+            val target = confirmingDeleteLedger!!
+            AlertDialog(
+                onDismissRequest = { confirmingDeleteLedger = null },
+                containerColor = WeReadCard,
+                title = { Text("确认删除账本「${target.name}」？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+                text = { Text("删除该账本会一并清理该账本内的账单流水（并回滚关联资金账户余额）。此操作不可撤销。", fontSize = 13.sp, color = WeReadTextSecondary) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onDeleteLedger(target.id)
+                            confirmingDeleteLedger = null
+                        }
+                    ) { Text("确认删除", color = WeReadDangerRed, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingDeleteLedger = null }) { Text("取消", color = WeReadTextSecondary) }
+                }
+            )
+        }
+    }
+
     if (showCreateLedgerDialog) {
         CreateLedgerTemplateDialog(
             onDismiss = { showCreateLedgerDialog = false },
@@ -1116,8 +1330,11 @@ fun MineScreen(
     if (showCategoryManagerSheet) {
         val targetLedger = uiState.activeWriteLedger
         var catType by remember { mutableStateOf(CategoryType.EXPENSE) }
+        var isSortingParents by remember { mutableStateOf(false) }
+        var sortingSubForParent by remember { mutableStateOf<CategoryEntity?>(null) }
         var addingForParent by remember { mutableStateOf<CategoryEntity?>(null) }
         var showAddTopCat by remember { mutableStateOf(false) }
+        var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
 
         ModalBottomSheet(
             onDismissRequest = { showCategoryManagerSheet = false },
@@ -1141,13 +1358,23 @@ fun MineScreen(
                         modifier = Modifier.weight(1f)
                     )
                     WeReadCapsuleChip(
+                        text = if (isSortingParents) "完成排序" else "⇅ 大类排序",
+                        selected = isSortingParents,
+                        onClick = { isSortingParents = !isSortingParents }
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    WeReadCapsuleChip(
                         text = "+ 新建大类",
                         selected = true,
                         onClick = { showAddTopCat = true }
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     WeReadCapsuleChip(
                         text = "支出分类",
                         selected = catType == CategoryType.EXPENSE,
@@ -1158,60 +1385,116 @@ fun MineScreen(
                         selected = catType == CategoryType.INCOME,
                         onClick = { catType = CategoryType.INCOME }
                     )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = if (isSortingParents) "按住右侧 ≡ 上下拖动" else "点名称或子类胶囊可编辑",
+                        fontSize = 11.sp,
+                        color = WeReadTextTertiary
+                    )
                 }
 
-                val parents = uiState.activeLedgerCategories.filter { it.parentId == null && it.type == catType }
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(380.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(parents.size) { idx ->
-                        val p = parents[idx]
-                        val children = uiState.activeLedgerCategories.filter { it.parentId == p.id }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(WeReadBackground)
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                MinimalIconBadge(p.iconKey, p.colorIndex, size = 32.dp)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                WeReadCapsuleChip(
-                                    text = "+ 子类",
-                                    selected = false,
-                                    onClick = { addingForParent = p },
-                                    backgroundColor = WeReadCard
-                                )
-                                IconButton(
-                                    onClick = { onArchiveCategory(p.id) },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = "删除分类",
-                                        tint = WeReadTextTertiary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                val parents = uiState.activeLedgerCategories
+                    .filter { it.parentId == null && it.type == catType }
+                    .sortedWith(compareBy({ it.sortOrder }, { it.id }))
+
+                if (isSortingParents && targetLedger != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        DraggableHandleColumn(
+                            items = parents,
+                            keySelector = { it.id },
+                            onOrderCommitted = { orderedIds ->
+                                onReorderCategories(targetLedger.id, orderedIds)
                             }
-                            if (children.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    children.forEach { sub ->
+                        ) { p ->
+                            MinimalIconBadge(p.iconKey, p.colorIndex, size = 32.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(parents.size) { idx ->
+                            val p = parents[idx]
+                            val children = uiState.activeLedgerCategories
+                                .filter { it.parentId == p.id }
+                                .sortedWith(compareBy({ it.sortOrder }, { it.id }))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(WeReadBackground)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { editingCategory = p },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        MinimalIconBadge(p.iconKey, p.colorIndex, size = 32.dp)
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = "编辑大类",
+                                            tint = WeReadTextTertiary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    if (children.size >= 2) {
                                         WeReadCapsuleChip(
-                                            text = "${sub.name} ×",
+                                            text = "⇅ 子类排序",
                                             selected = false,
-                                            onClick = { onArchiveCategory(sub.id) },
+                                            onClick = { sortingSubForParent = p },
                                             backgroundColor = WeReadCard
                                         )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    WeReadCapsuleChip(
+                                        text = "+ 子类",
+                                        selected = false,
+                                        onClick = { addingForParent = p },
+                                        backgroundColor = WeReadCard,
+                                        textColor = WeReadBlue
+                                    )
+                                    IconButton(
+                                        onClick = { onArchiveCategory(p.id) },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "删除分类",
+                                            tint = WeReadTextTertiary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                if (children.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        children.forEach { sub ->
+                                            WeReadCapsuleChip(
+                                                text = sub.name,
+                                                selected = false,
+                                                onClick = { editingCategory = sub },
+                                                backgroundColor = WeReadCard
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1220,6 +1503,131 @@ fun MineScreen(
                 }
                 Spacer(modifier = Modifier.height(12.dp))
             }
+        }
+
+        // --- 二级子类手柄拖拽排序弹窗 ---
+        if (sortingSubForParent != null && targetLedger != null) {
+            val parent = sortingSubForParent!!
+            val subList = uiState.activeLedgerCategories
+                .filter { it.parentId == parent.id }
+                .sortedWith(compareBy({ it.sortOrder }, { it.id }))
+            AlertDialog(
+                onDismissRequest = { sortingSubForParent = null },
+                containerColor = WeReadCard,
+                title = { Text("拖动排序「${parent.name}」的子类", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 340.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        DraggableHandleColumn(
+                            items = subList,
+                            keySelector = { it.id },
+                            onOrderCommitted = { orderedIds ->
+                                onReorderCategories(targetLedger.id, orderedIds)
+                            },
+                            itemHeight = 46.dp
+                        ) { sub ->
+                            Text(sub.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { sortingSubForParent = null }) {
+                        Text("完成", color = WeReadBlue, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
+        // --- 编辑一级大类或二级子类（改名 / 改图标配色 / 删除子类） ---
+        if (editingCategory != null) {
+            val cat = editingCategory!!
+            val isParent = cat.parentId == null
+            var editName by remember(cat) { mutableStateOf(cat.name) }
+            var editIcon by remember(cat) { mutableStateOf(cat.iconKey) }
+            var editColor by remember(cat) { mutableIntStateOf(cat.colorIndex) }
+
+            AlertDialog(
+                onDismissRequest = { editingCategory = null },
+                containerColor = WeReadCard,
+                title = {
+                    Text(
+                        text = if (isParent) "编辑一级分类" else "编辑二级子类",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = editName,
+                            onValueChange = { editName = it },
+                            label = { Text("分类名称") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (isParent) {
+                            Text("配色与图标", fontSize = 12.sp, color = WeReadTextSecondary)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PastelBadgeColors.indices.forEach { idx ->
+                                    MinimalIconBadge(
+                                        iconKey = editIcon,
+                                        colorIndex = idx,
+                                        size = 34.dp,
+                                        selected = editColor == idx,
+                                        modifier = Modifier.clickable { editColor = idx }
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                MinimalIconCatalog.allItems.take(18).forEach { item ->
+                                    WeReadCapsuleChip(
+                                        text = item.label,
+                                        selected = editIcon == item.key,
+                                        onClick = { editIcon = item.key }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                onArchiveCategory(cat.id)
+                                editingCategory = null
+                            }
+                        ) {
+                            Text("删除此分类", color = WeReadDangerRed)
+                        }
+                        TextButton(
+                            onClick = {
+                                if (editName.isNotBlank()) {
+                                    onUpdateCategory(cat.id, editName.trim(), editIcon, editColor)
+                                    editingCategory = null
+                                }
+                            }
+                        ) {
+                            Text("保存", color = WeReadBlue, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingCategory = null }) {
+                        Text("取消", color = WeReadTextSecondary)
+                    }
+                }
+            )
         }
 
         if (addingForParent != null && targetLedger != null) {

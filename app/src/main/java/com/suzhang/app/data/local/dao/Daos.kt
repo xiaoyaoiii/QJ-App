@@ -38,8 +38,14 @@ interface LedgerDao {
     @Update
     suspend fun updateLedger(ledger: LedgerEntity)
 
+    @Update
+    suspend fun updateLedgers(ledgers: List<LedgerEntity>)
+
     @Delete
     suspend fun deleteLedger(ledger: LedgerEntity)
+
+    @Query("DELETE FROM ledgers WHERE id = :ledgerId")
+    suspend fun deleteLedgerById(ledgerId: Long)
 }
 
 @Dao
@@ -61,6 +67,15 @@ interface AccountDao {
 
     @Update
     suspend fun updateAccount(account: AccountEntity)
+
+    @Update
+    suspend fun updateAccounts(accounts: List<AccountEntity>)
+
+    @Delete
+    suspend fun deleteAccount(account: AccountEntity)
+
+    @Query("DELETE FROM accounts WHERE id = :accountId")
+    suspend fun deleteAccountById(accountId: Long)
 
     @Query("UPDATE accounts SET balanceCents = :newBalanceCents WHERE id = :accountId")
     suspend fun updateBalance(accountId: Long, newBalanceCents: Long)
@@ -89,8 +104,14 @@ interface CategoryDao {
     @Update
     suspend fun updateCategory(category: CategoryEntity)
 
+    @Update
+    suspend fun updateCategories(categories: List<CategoryEntity>)
+
     @Query("UPDATE categories SET isArchived = 1 WHERE id = :categoryId OR parentId = :categoryId")
     suspend fun archiveCategoryTree(categoryId: Long)
+
+    @Query("DELETE FROM categories WHERE ledgerId = :ledgerId")
+    suspend fun deleteCategoriesByLedger(ledgerId: Long)
 }
 
 @Dao
@@ -213,6 +234,33 @@ interface TransactionDao {
     @Query("DELETE FROM transactions WHERE ledgerId = :ledgerId")
     suspend fun deleteTransactionsByLedger(ledgerId: Long)
 
+    @Query("SELECT COUNT(*) FROM transactions WHERE accountId = :accountId OR targetAccountId = :accountId")
+    suspend fun countTransactionsForAccount(accountId: Long): Int
+
+    @Query("SELECT * FROM transactions WHERE accountId = :accountId OR targetAccountId = :accountId")
+    suspend fun getRawTransactionsByAccount(accountId: Long): List<TransactionEntity>
+
+    @Query("UPDATE transactions SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun migrateSourceAccount(oldAccountId: Long, newAccountId: Long)
+
+    @Query("UPDATE transactions SET targetAccountId = :newAccountId WHERE targetAccountId = :oldAccountId")
+    suspend fun migrateTargetAccount(oldAccountId: Long, newAccountId: Long)
+
+    @Query("SELECT tagId FROM transaction_tag_cross_ref WHERE transactionId = :transactionId")
+    suspend fun getTagIdsForTransaction(transactionId: Long): List<Long>
+
+    @Query(
+        """
+        SELECT note FROM transactions
+        WHERE categoryId IN (:categoryIds)
+          AND TRIM(note) != ''
+          AND type NOT IN ('ADJUSTMENT', 'REFUND')
+        ORDER BY occurredAt DESC
+        LIMIT 150
+        """
+    )
+    suspend fun getRecentNotesForCategories(categoryIds: List<Long>): List<String>
+
     @Query("DELETE FROM transaction_tag_cross_ref WHERE transactionId = :transactionId")
     suspend fun clearTagsForTransaction(transactionId: Long)
 
@@ -240,6 +288,9 @@ interface BudgetAndAutomationDao {
         """
     )
     suspend fun deleteMatchingBudget(ledgerId: Long, categoryId: Long?, yearMonth: Int)
+
+    @Query("DELETE FROM budgets WHERE ledgerId = :ledgerId")
+    suspend fun deleteBudgetsByLedger(ledgerId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBudget(budget: BudgetEntity): Long

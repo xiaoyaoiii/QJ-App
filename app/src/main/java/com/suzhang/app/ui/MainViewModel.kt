@@ -21,6 +21,7 @@ import com.suzhang.app.data.preferences.AppFontStyle
 import com.suzhang.app.data.preferences.UserPreferencesRepository
 import com.suzhang.app.data.preferences.UserPrefs
 import com.suzhang.app.data.repository.BookkeepingRepository
+import com.suzhang.app.data.repository.DeletedTransactionBackup
 import com.suzhang.app.domain.capture.TransactionDraft
 import com.suzhang.app.util.ApkAutoUpdater
 import com.suzhang.app.util.ApkDownloadProgress
@@ -795,10 +796,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteTransaction(txId: Long, onDeleted: () -> Unit = {}) {
+    private var lastDeletedBackup: DeletedTransactionBackup? = null
+
+    fun observeAccountTransactions(accountId: Long) =
+        repository.observeTransactionsByAccount(accountId)
+
+    fun deleteTransactionWithUndo(txId: Long, onDeleted: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            repository.deleteTransactionById(txId)
-            onDeleted()
+            val backup = repository.deleteTransactionWithUndoBackup(txId)
+            lastDeletedBackup = backup
+            onDeleted(backup != null)
+        }
+    }
+
+    fun undoLastDelete(onRestored: () -> Unit = {}) {
+        val backup = lastDeletedBackup ?: return
+        lastDeletedBackup = null
+        viewModelScope.launch {
+            repository.restoreDeletedTransaction(backup)
+            onRestored()
+        }
+    }
+
+    fun duplicateTransactionAsToday(original: TransactionWithDetails, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.duplicateTransactionAsNow(original)
+            onDone()
+        }
+    }
+
+    fun loadHistoricalNoteSuggestions(
+        parentCategoryId: Long,
+        subCategoryId: Long,
+        onLoaded: (List<String>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val ids = if (subCategoryId > 0L) {
+                listOf(subCategoryId, parentCategoryId).distinct()
+            } else {
+                val childIds = uiState.value.activeLedgerCategories
+                    .filter { it.parentId == parentCategoryId }
+                    .map { it.id }
+                (listOf(parentCategoryId) + childIds).distinct()
+            }
+            val notes = repository.getTopHistoricalNotesForCategory(ids)
+            onLoaded(notes)
         }
     }
 
@@ -848,12 +890,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateLedgerDetails(ledgerId: Long, name: String, iconKey: String, colorIndex: Int) {
+        viewModelScope.launch {
+            repository.updateLedgerDetails(ledgerId, name, iconKey, colorIndex)
+        }
+    }
+
+    fun reorderLedgers(orderedIds: List<Long>) {
+        viewModelScope.launch {
+            repository.reorderLedgers(orderedIds)
+        }
+    }
+
+    fun deleteCustomLedger(ledgerId: Long, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = repository.deleteCustomLedger(ledgerId)
+            if (ok && uiState.value.selectedLedgerId == ledgerId) {
+                val defId = uiState.value.ledgers.firstOrNull { it.isDefault }?.id ?: 0L
+                prefsRepo.setSelectedLedgerId(defId)
+            }
+            onResult(ok)
+        }
+    }
+
     fun createAccount(
         name: String,
         accountType: AccountType,
         initialBalanceCents: Long,
         iconKey: String,
         colorIndex: Int,
+        note: String = "",
         includeInNetWorth: Boolean = true
     ) {
         viewModelScope.launch {
@@ -863,8 +929,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 initialBalanceCents = initialBalanceCents,
                 iconKey = iconKey,
                 colorIndex = colorIndex,
+                note = note,
                 includeInNetWorth = includeInNetWorth
             )
+        }
+    }
+
+    fun updateAccountDetails(
+        accountId: Long,
+        name: String,
+        accountType: AccountType,
+        iconKey: String,
+        colorIndex: Int,
+        note: String,
+        includeInNetWorth: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.updateAccountDetails(
+                accountId = accountId,
+                name = name,
+                accountType = accountType,
+                iconKey = iconKey,
+                colorIndex = colorIndex,
+                note = note,
+                includeInNetWorth = includeInNetWorth
+            )
+        }
+    }
+
+    fun reorderAccounts(orderedIds: List<Long>) {
+        viewModelScope.launch {
+            repository.reorderAccounts(orderedIds)
+        }
+    }
+
+    fun queryAccountTransactionCount(accountId: Long, onCount: (Int) -> Unit) {
+        viewModelScope.launch {
+            onCount(repository.countTransactionsForAccount(accountId))
+        }
+    }
+
+    fun archiveAccount(accountId: Long) {
+        viewModelScope.launch {
+            repository.archiveAccount(accountId)
+        }
+    }
+
+    fun deleteAccountPermanently(accountId: Long, migrateToAccountId: Long?) {
+        viewModelScope.launch {
+            repository.deleteAccountPermanently(accountId, migrateToAccountId)
         }
     }
 
@@ -880,6 +993,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val id = repository.createCategory(ledgerId, parentId, type, name, iconKey, colorIndex)
             onCreated(id)
+        }
+    }
+
+    fun updateCategoryDetails(
+        categoryId: Long,
+        name: String,
+        iconKey: String,
+        colorIndex: Int
+    ) {
+        viewModelScope.launch {
+            repository.updateCategoryDetails(categoryId, name, iconKey, colorIndex)
+        }
+    }
+
+    fun reorderCategories(ledgerId: Long, orderedIds: List<Long>) {
+        viewModelScope.launch {
+            repository.reorderCategories(ledgerId, orderedIds)
         }
     }
 

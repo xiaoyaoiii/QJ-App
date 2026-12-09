@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,18 +18,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.LocalOffer
-import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -63,9 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suzhang.app.data.local.entity.AccountEntity
 import com.suzhang.app.data.local.entity.AccountType
-import com.suzhang.app.data.local.entity.CategoryEntity
 import com.suzhang.app.data.local.entity.CategoryType
-import com.suzhang.app.data.local.entity.TagEntity
 import com.suzhang.app.data.local.entity.TransactionType
 import com.suzhang.app.data.local.entity.TransactionWithDetails
 import com.suzhang.app.domain.capture.TransactionDraft
@@ -95,9 +88,11 @@ fun QuickRecordSheet(
     presetTransferTargetAccount: AccountEntity? = null,
     presetInitialDate: LocalDate? = null,
     onDismiss: () -> Unit,
-    onSaveDraft: (TransactionDraft, Boolean) -> Unit, // Boolean = keepOpenForAnother
+    onSaveDraft: (TransactionDraft, Boolean) -> Unit,
     onQuickCreateSubCategory: (Long, CategoryType, String, String, Int, (Long) -> Unit) -> Unit,
-    onQuickCreateTag: (String, (Long) -> Unit) -> Unit
+    onQuickCreateTag: (String, (Long) -> Unit) -> Unit,
+    onReorderCategories: (Long, List<Long>) -> Unit = { _, _ -> },
+    onLoadNoteSuggestions: (Long, Long, (List<String>) -> Unit) -> Unit = { _, _, _ -> }
 ) {
     val currency = LocalCurrencySymbol.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -148,7 +143,6 @@ fun QuickRecordSheet(
         mutableStateOf(editingTransaction?.transaction?.excludeFromStats ?: false)
     }
 
-    // 资金账户默认值（优先编辑项 -> 上次使用 -> 首个普通账户）
     val defaultSourceAccId = remember(uiState.accounts, uiState.lastUsedAccountId, editingTransaction, presetTransferTargetAccount) {
         editingTransaction?.transaction?.accountId
             ?: if (presetTransferTargetAccount != null) {
@@ -169,7 +163,6 @@ fun QuickRecordSheet(
     }
     var selectedTargetAccountId by remember(defaultTargetAccId) { mutableLongStateOf(defaultTargetAccId) }
 
-    // 当前账本分类树
     val ledgerCategories = remember(uiState.allCategoriesMap, activeLedgerId, txType) {
         val catType = if (txType == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
         uiState.allCategoriesMap.values
@@ -181,7 +174,7 @@ fun QuickRecordSheet(
         ledgerCategories.filter { it.parentId == null }
     }
 
-    var selectedParentId by remember(editingTransaction, txType, parentCategories) {
+    var selectedParentId by remember(editingTransaction, txType) {
         val editCat = editingTransaction?.category
         val initParent = when {
             editCat != null && editCat.parentId != null -> editCat.parentId
@@ -198,8 +191,8 @@ fun QuickRecordSheet(
     }
 
     LaunchedEffect(parentCategories, txType) {
-        if (parentCategories.none { it.id == selectedParentId }) {
-            selectedParentId = parentCategories.firstOrNull()?.id ?: 0L
+        if (parentCategories.isNotEmpty() && parentCategories.none { it.id == selectedParentId }) {
+            selectedParentId = parentCategories.first().id
             selectedSubCategoryId = 0L
         }
     }
@@ -208,13 +201,25 @@ fun QuickRecordSheet(
         ledgerCategories.filter { it.parentId == selectedParentId }
     }
 
+    // V1.2: 分类历史常用备注联想词（选分类后自动加载，免切输入法打字）
+    var noteSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(selectedParentId, selectedSubCategoryId, txType) {
+        if (txType == TransactionType.TRANSFER || selectedParentId <= 0L) {
+            noteSuggestions = emptyList()
+        } else {
+            onLoadNoteSuggestions(selectedParentId, selectedSubCategoryId) { loaded ->
+                noteSuggestions = loaded
+            }
+        }
+    }
+
     val selectedTagIds = remember(editingTransaction) {
         mutableStateListOf<Long>().apply {
             editingTransaction?.tags?.map { it.id }?.let { addAll(it) }
         }
     }
 
-    var showAccountPickerForSource by remember { mutableStateOf<Boolean?>(null) } // true=source, false=target
+    var showAccountPickerForSource by remember { mutableStateOf<Boolean?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTagDialog by remember { mutableStateOf(false) }
     var showNewSubCatDialog by remember { mutableStateOf(false) }
@@ -282,7 +287,7 @@ fun QuickRecordSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
         ) {
-            // 1. 顶部微信读书风简洁切换栏（支出 · 收入 · 转账）
+            // 1. 顶部切换栏
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -325,7 +330,7 @@ fun QuickRecordSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (txType == TransactionType.TRANSFER) {
@@ -344,9 +349,11 @@ fun QuickRecordSheet(
                 ) {
                     if (note.isEmpty()) {
                         Text(
-                            text = if (txType == TransactionType.TRANSFER) "添加转账/还款备注..." else "点此填写备注...",
+                            text = if (txType == TransactionType.TRANSFER) "添加转账/还款备注..." else "点此填写备注（长按图标可拖动排序）",
                             color = WeReadTextTertiary,
-                            fontSize = 14.sp
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     BasicTextField(
@@ -372,6 +379,39 @@ fun QuickRecordSheet(
                 )
             }
 
+            // V1.2: 分类历史备注一键联想胶囊条（仅在该分类有历史备注时顺滑浮出）
+            AnimatedVisibility(visible = noteSuggestions.isNotEmpty() && txType != TransactionType.TRANSFER) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("常用：", fontSize = 11.sp, color = WeReadTextTertiary)
+                    noteSuggestions.forEach { suggestion ->
+                        val isChosen = note.trim() == suggestion
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (isChosen) WeReadBlueSoft else WeReadSurfaceGray)
+                                .clickable {
+                                    note = if (isChosen) "" else suggestion
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = suggestion,
+                                fontSize = 11.sp,
+                                color = if (isChosen) WeReadBlue else WeReadTextSecondary,
+                                fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            }
+
             if (validationTip != null) {
                 Text(
                     text = validationTip!!,
@@ -383,7 +423,7 @@ fun QuickRecordSheet(
 
             WeReadThinDivider()
 
-            // 3. 中部核心选择区（分类网格 + 二级子类胶囊条 / 或 转账双账户卡片）
+            // 3. 中部核心选择区（支持长按就地二维拖拽的一级大类网格 + 支持长按横向拖拽的二级子类胶囊条）
             if (txType == TransactionType.TRANSFER) {
                 val sourceAcc = uiState.accounts.firstOrNull { it.id == selectedAccountId }
                 val targetAcc = uiState.accounts.firstOrNull { it.id == selectedTargetAccountId }
@@ -401,7 +441,7 @@ fun QuickRecordSheet(
                         onClick = { showAccountPickerForSource = true }
                     )
                     Icon(
-                        imageVector = Icons.Rounded.ArrowForward,
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                         contentDescription = null,
                         tint = WeReadBlue
                     )
@@ -413,47 +453,26 @@ fun QuickRecordSheet(
                     )
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 148.dp, max = 210.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .heightIn(min = 152.dp, max = 212.dp)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    items(parentCategories, key = { it.id }) { parentCat ->
-                        val isSelected = parentCat.id == selectedParentId
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    selectedParentId = parentCat.id
-                                    selectedSubCategoryId = 0L
-                                }
-                                .padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            MinimalIconBadge(
-                                iconKey = parentCat.iconKey,
-                                colorIndex = parentCat.colorIndex,
-                                size = 40.dp,
-                                selected = isSelected
-                            )
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Text(
-                                text = parentCat.name,
-                                fontSize = 12.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isSelected) WeReadBlue else WeReadTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                    DraggableCategoryFourGrid(
+                        categories = parentCategories,
+                        selectedCategoryId = selectedParentId,
+                        onSelectCategory = { parentCat ->
+                            selectedParentId = parentCat.id
+                            selectedSubCategoryId = 0L
+                        },
+                        onOrderCommitted = { orderedParentIds ->
+                            onReorderCategories(activeLedgerId, orderedParentIds)
                         }
-                    }
+                    )
                 }
 
-                // 二级子类胶囊快捷条（不强制点选，直接点完成即记在一级大类；点胶囊可精细到二级子类）
+                // 二级子类胶囊快捷条（支持长按左右拖动调换二级小类顺序）
                 AnimatedVisibility(visible = selectedParentId > 0L) {
                     Row(
                         modifier = Modifier
@@ -471,12 +490,14 @@ fun QuickRecordSheet(
                             onClick = { selectedSubCategoryId = 0L },
                             backgroundColor = if (selectedSubCategoryId == 0L) WeReadBlueSoft else WeReadCard
                         )
-                        currentSubCategories.forEach { sub ->
-                            WeReadCapsuleChip(
-                                text = sub.name,
-                                selected = selectedSubCategoryId == sub.id,
-                                onClick = { selectedSubCategoryId = sub.id },
-                                backgroundColor = if (selectedSubCategoryId == sub.id) WeReadBlueSoft else WeReadCard
+                        if (currentSubCategories.isNotEmpty()) {
+                            DraggableSubCategoryRow(
+                                subCategories = currentSubCategories,
+                                selectedSubId = selectedSubCategoryId,
+                                onSelectSub = { sub -> selectedSubCategoryId = sub.id },
+                                onOrderCommitted = { orderedSubIds ->
+                                    onReorderCategories(activeLedgerId, orderedSubIds)
+                                }
                             )
                         }
                         WeReadCapsuleChip(
@@ -490,7 +511,7 @@ fun QuickRecordSheet(
                 }
             }
 
-            // 4. 键盘上方快捷属性胶囊栏（账户 · 日期 · 标签 · 不计入统计）
+            // 4. 键盘上方快捷属性胶囊栏
             val currentAccount = uiState.accounts.firstOrNull { it.id == selectedAccountId }
             val dateLabel = DateUtils.formatShortDateLabel(occurredAt)
             Row(
@@ -557,7 +578,6 @@ fun QuickRecordSheet(
         }
     }
 
-    // --- 账户选择弹窗 ---
     if (showAccountPickerForSource != null) {
         val isPickingSource = showAccountPickerForSource == true
         AlertDialog(
@@ -571,7 +591,10 @@ fun QuickRecordSheet(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     uiState.accounts.forEach { acc ->
                         val isCur = if (isPickingSource) acc.id == selectedAccountId else acc.id == selectedTargetAccountId
                         Row(
@@ -591,9 +614,9 @@ fun QuickRecordSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(acc.name, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                 val sub = if (acc.accountType == AccountType.CREDIT) {
-                                    "当前待还 ¥${MoneyUtils.formatCents(acc.balanceCents, uiState.hideAmounts)}"
+                                    "当前待还 $currency${MoneyUtils.formatCents(acc.balanceCents, uiState.hideAmounts)}"
                                 } else {
-                                    "余额 ¥${MoneyUtils.formatCents(acc.balanceCents, uiState.hideAmounts)}"
+                                    "余额 $currency${MoneyUtils.formatCents(acc.balanceCents, uiState.hideAmounts)}"
                                 }
                                 Text(sub, fontSize = 12.sp, color = WeReadTextTertiary)
                             }
@@ -609,7 +632,6 @@ fun QuickRecordSheet(
         )
     }
 
-    // --- 日期选择弹窗 ---
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = occurredAt)
         DatePickerDialog(
@@ -637,7 +659,6 @@ fun QuickRecordSheet(
         }
     }
 
-    // --- 标签多选与快速新建弹窗 ---
     if (showTagDialog) {
         var newTagInput by remember { mutableStateOf("") }
         AlertDialog(
@@ -694,7 +715,6 @@ fun QuickRecordSheet(
         )
     }
 
-    // --- 当场快速新建二级子类弹窗 ---
     if (showNewSubCatDialog) {
         val parentCat = parentCategories.firstOrNull { it.id == selectedParentId }
         var subName by remember { mutableStateOf("") }

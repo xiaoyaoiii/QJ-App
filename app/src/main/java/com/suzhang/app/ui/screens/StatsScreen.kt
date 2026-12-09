@@ -61,6 +61,7 @@ import com.suzhang.app.ui.components.MinimalIconBadge
 import com.suzhang.app.ui.components.WeReadCapsuleChip
 import com.suzhang.app.ui.components.WeReadThinDivider
 import com.suzhang.app.ui.components.WeReadWhiteCard
+import com.suzhang.app.ui.components.WeReadYearMonthBar
 import com.suzhang.app.ui.theme.LocalCurrencySymbol
 import com.suzhang.app.ui.theme.TabularNumberStyles
 import com.suzhang.app.ui.theme.WeReadBackground
@@ -91,6 +92,7 @@ fun StatsScreen(
     uiState: MainUiState,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
+    onSelectYearMonth: (java.time.YearMonth) -> Unit,
     onSaveBudget: (Long?, Long) -> Unit,
     onQuickAddForDate: (LocalDate) -> Unit,
     onEditTransaction: (TransactionWithDetails) -> Unit
@@ -109,44 +111,20 @@ fun StatsScreen(
             .fillMaxSize()
             .background(WeReadBackground)
     ) {
-        // 顶部通用月份切换 + 账本标识行
+        // 顶部通用月份切换（支持点击弹窗快速跳转年月 + 一键回本月）+ 账本标识行
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(WeReadCard)
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.ChevronLeft,
-                    contentDescription = "上个月",
-                    tint = WeReadTextSecondary,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clickable(onClick = onPreviousMonth)
-                )
-                Text(
-                    text = "${uiState.currentYearMonth.year}年${uiState.currentYearMonth.monthValue}月",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = WeReadTextPrimary,
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                )
-                Icon(
-                    imageVector = Icons.Outlined.ChevronRight,
-                    contentDescription = "下个月",
-                    tint = WeReadTextSecondary,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clickable(onClick = onNextMonth)
-                )
-            }
+            WeReadYearMonthBar(
+                currentYearMonth = uiState.currentYearMonth,
+                onPreviousMonth = onPreviousMonth,
+                onNextMonth = onNextMonth,
+                onSelectYearMonth = onSelectYearMonth,
+                pillBackground = WeReadCard
+            )
             Spacer(modifier = Modifier.weight(1f))
             Text(
                 text = ledgerScopeName,
