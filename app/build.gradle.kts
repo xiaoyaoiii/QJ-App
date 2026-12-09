@@ -1,4 +1,5 @@
 import java.io.File
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -14,6 +15,60 @@ if (localCustomBuildRoot != null && localCustomBuildRoot.parentFile?.exists() ==
     layout.buildDirectory.set(File(localCustomBuildRoot, "app"))
 }
 
+/**
+ * 将语义版本号（如 "V1.1.2"）自动换算为严格递增的整数 versionCode（如 10102 = 1*10000 + 1*100 + 2），
+ * 避免人工漏改 versionCode 导致覆盖安装失败。
+ */
+fun computeSemanticVersionCode(verName: String): Int {
+    val nums = verName.trim()
+        .removePrefix("v")
+        .removePrefix("V")
+        .substringBefore("-")
+        .split(".")
+        .map { it.toIntOrNull() ?: 0 }
+    val major = nums.getOrElse(0) { 1 }
+    val minor = nums.getOrElse(1) { 0 }
+    val patch = nums.getOrElse(2) { 0 }
+    return (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+}
+
+val appVersionName = "V1.1.2"
+val appVersionCode = computeSemanticVersionCode(appVersionName)
+
+// 读取本地 keystore.properties（UTF-8 BOM 安全解析）或 GitHub Actions 环境变量中的统一正式签名配置
+val keystoreProps = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        val cleanContent = propFile.readText(Charsets.UTF_8).removePrefix("\uFEFF")
+        load(cleanContent.reader())
+    }
+}
+
+val resolvedStoreFile: File? = run {
+    val pathFromProp = keystoreProps.getProperty("storeFile")?.trim()
+    val pathFromEnv = System.getenv("SIGNING_STORE_FILE")?.trim()
+    val candidatePath = pathFromProp?.takeIf { it.isNotEmpty() } ?: pathFromEnv?.takeIf { it.isNotEmpty() }
+    candidatePath?.let { raw ->
+        val direct = File(raw)
+        if (direct.isAbsolute) direct else rootProject.file(raw)
+    }?.takeIf { it.exists() }
+}
+val resolvedStorePassword: String? =
+    keystoreProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+        ?: System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val resolvedKeyAlias: String? =
+    keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+        ?: System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val resolvedKeyPassword: String? =
+    keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+        ?: System.getenv("SIGNING_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+
+val hasFormalReleaseSigning =
+    resolvedStoreFile != null &&
+        !resolvedStorePassword.isNullOrBlank() &&
+        !resolvedKeyAlias.isNullOrBlank() &&
+        !resolvedKeyPassword.isNullOrBlank()
+
 android {
     namespace = "com.suzhang.app"
     compileSdk = 35
@@ -22,11 +77,25 @@ android {
         applicationId = "com.suzhang.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "V1.1"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        if (hasFormalReleaseSigning) {
+            create("formalRelease") {
+                storeFile = resolvedStoreFile
+                storePassword = resolvedStorePassword
+                keyAlias = resolvedKeyAlias
+                keyPassword = resolvedKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
@@ -38,10 +107,17 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasFormalReleaseSigning) {
+                signingConfigs.getByName("formalRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             applicationIdSuffix = ""
+            if (hasFormalReleaseSigning) {
+                signingConfig = signingConfigs.getByName("formalRelease")
+            }
         }
     }
 

@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 仅在用户主动点击「检查 GitHub 最新版本」时请求 GitHub API，日常记账 100% 本地离线 -->
+    <!-- 仅用于检查与下载 GitHub 更新，日常记账 100% 本地离线 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 允许应用内下载新版 APK 后直接拉起系统覆盖安装器 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".SuZhangApp"
@@ -26,6 +28,16 @@
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 

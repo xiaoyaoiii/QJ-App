@@ -41,12 +41,16 @@ data class UserPrefs(
     val autoOpenQuickAddOnLaunch: Boolean = false,
     val userNickname: String = "轻记生活家",
     val userBio: String = "认真生活，心中有数",
-    val avatarSpec: String = "PRESET:1", // "PRESET:0..7" 或 "FILE:/abs/path"
+    val avatarSpec: String = "PRESET:1",
     val fontStyle: AppFontStyle = AppFontStyle.SANS,
     val fontScale: AppFontScale = AppFontScale.STANDARD,
     val hapticEnabled: Boolean = true,
     val currencySymbol: String = "¥",
-    val budgetAlertPercent: Int = 80
+    val budgetAlertPercent: Int = 80,
+    val dailySilentUpdateCheck: Boolean = true,
+    val enableUpdateMirrorFallback: Boolean = true,
+    val lastSilentCheckEpochDay: Long = 0L,
+    val discoveredRemoteVersion: String = ""
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -67,6 +71,11 @@ class UserPreferencesRepository(private val context: Context) {
         private val KEY_HAPTIC_ENABLED = booleanPreferencesKey("haptic_enabled")
         private val KEY_CURRENCY_SYMBOL = stringPreferencesKey("currency_symbol")
         private val KEY_BUDGET_ALERT_PERCENT = intPreferencesKey("budget_alert_percent")
+
+        private val KEY_DAILY_SILENT_CHECK = booleanPreferencesKey("daily_silent_update_check")
+        private val KEY_UPDATE_MIRROR_FALLBACK = booleanPreferencesKey("enable_update_mirror_fallback")
+        private val KEY_LAST_SILENT_CHECK_DAY = longPreferencesKey("last_silent_check_epoch_day")
+        private val KEY_DISCOVERED_REMOTE_VER = stringPreferencesKey("discovered_remote_version")
     }
 
     val userPrefsFlow: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -82,7 +91,11 @@ class UserPreferencesRepository(private val context: Context) {
             fontScale = AppFontScale.fromLevel(prefs[KEY_FONT_SCALE]),
             hapticEnabled = prefs[KEY_HAPTIC_ENABLED] ?: true,
             currencySymbol = prefs[KEY_CURRENCY_SYMBOL] ?: "¥",
-            budgetAlertPercent = prefs[KEY_BUDGET_ALERT_PERCENT] ?: 80
+            budgetAlertPercent = prefs[KEY_BUDGET_ALERT_PERCENT] ?: 80,
+            dailySilentUpdateCheck = prefs[KEY_DAILY_SILENT_CHECK] ?: true,
+            enableUpdateMirrorFallback = prefs[KEY_UPDATE_MIRROR_FALLBACK] ?: true,
+            lastSilentCheckEpochDay = prefs[KEY_LAST_SILENT_CHECK_DAY] ?: 0L,
+            discoveredRemoteVersion = prefs[KEY_DISCOVERED_REMOTE_VER] ?: ""
         )
     }
 
@@ -131,5 +144,22 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setBudgetAlertPercent(percent: Int) {
         context.dataStore.edit { it[KEY_BUDGET_ALERT_PERCENT] = percent.coerceIn(50, 100) }
+    }
+
+    suspend fun setDailySilentUpdateCheck(enabled: Boolean) {
+        context.dataStore.edit { it[KEY_DAILY_SILENT_CHECK] = enabled }
+    }
+
+    suspend fun setEnableUpdateMirrorFallback(enabled: Boolean) {
+        context.dataStore.edit { it[KEY_UPDATE_MIRROR_FALLBACK] = enabled }
+    }
+
+    suspend fun recordUpdateCheckResult(epochDay: Long, latestRemoteVersion: String?) {
+        context.dataStore.edit {
+            it[KEY_LAST_SILENT_CHECK_DAY] = epochDay
+            if (!latestRemoteVersion.isNullOrBlank()) {
+                it[KEY_DISCOVERED_REMOTE_VER] = latestRemoteVersion
+            }
+        }
     }
 }

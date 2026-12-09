@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.suzhang.app.BuildConfig
 import com.suzhang.app.data.local.AppDatabase
 import com.suzhang.app.data.local.entity.AccountEntity
 import com.suzhang.app.data.local.entity.AccountType
@@ -21,20 +22,28 @@ import com.suzhang.app.data.preferences.UserPreferencesRepository
 import com.suzhang.app.data.preferences.UserPrefs
 import com.suzhang.app.data.repository.BookkeepingRepository
 import com.suzhang.app.domain.capture.TransactionDraft
+import com.suzhang.app.util.ApkAutoUpdater
+import com.suzhang.app.util.ApkDownloadProgress
+import com.suzhang.app.util.AutoSnapshotManager
 import com.suzhang.app.util.CsvBillManager
 import com.suzhang.app.util.CsvExportScope
 import com.suzhang.app.util.CsvImportSummary
 import com.suzhang.app.util.DateUtils
 import com.suzhang.app.util.GitHubUpdateChecker
 import com.suzhang.app.util.GitHubVersionInfo
+import com.suzhang.app.util.LocalSnapshotInfo
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -158,7 +167,10 @@ data class MainUiState(
     val prefs: UserPrefs = UserPrefs(),
     val hideAmounts: Boolean = false,
     val autoOpenQuickAddOnLaunch: Boolean = false,
-    val lastUsedAccountId: Long = 0L
+    val lastUsedAccountId: Long = 0L,
+    val hasUpdateBadge: Boolean = false,
+    val cachedUpdateInfo: GitHubVersionInfo? = null,
+    val localSnapshots: List<LocalSnapshotInfo> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -171,10 +183,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val currentYearMonthFlow = MutableStateFlow(YearMonth.now())
     private val searchQueryFlow = MutableStateFlow("")
     private val filterSpecFlow = MutableStateFlow(TransactionFilterSpec())
+    private val cachedUpdateInfoFlow = MutableStateFlow<GitHubVersionInfo?>(null)
+    private val localSnapshotsFlow = MutableStateFlow<List<LocalSnapshotInfo>>(emptyList())
+    private var activeDownloadJob: Job? = null
 
     init {
         viewModelScope.launch {
             repository.ensureSeeded()
+            ApkAutoUpdater.cleanOldApkCache(getApplication())
+            refreshLocalSnapshots()
+
+            // 延迟 2.5 秒后按需执行每日最多 1 次的后台静默更新检查（零弹窗，不干扰 3 秒快速记账）
+            delay(2500L)
+            val prefs = prefsRepo.userPrefsFlow.first()
+            val todayEpoch = LocalDate.now().toEpochDay()
+            if (prefs.dailySilentUpdateCheck && todayEpoch > prefs.lastSilentCheckEpochDay) {
+                GitHubUpdateChecker.checkLatestVersion().onSuccess { info ->
+                    cachedUpdateInfoFlow.value = info
+                    prefsRepo.recordUpdateCheckResult(todayEpoch, info.latestVersion)
+                }
+            }
         }
     }
 
@@ -233,13 +261,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
+    private data class ExtraRuntimeBundle(
+        val ym: YearMonth,
+        val query: String,
+        val filterSpec: TransactionFilterSpec,
+        val cachedUpdate: GitHubVersionInfo?,
+        val snapshots: List<LocalSnapshotInfo>
+    )
+
+    private val extraRuntimeFlow = combine(
+        currentYearMonthFlow,
+        searchQueryFlow,
+        filterSpecFlow,
+        cachedUpdateInfoFlow,
+        localSnapshotsFlow
+    ) { ym, query, filterSpec, cachedUpdate, snapshots ->
+        ExtraRuntimeBundle(ym, query, filterSpec, cachedUpdate, snapshots)
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         coreMetaFlow,
         yearTransactionsFlow,
-        currentYearMonthFlow,
-        searchQueryFlow,
-        filterSpecFlow
-    ) { meta, yearTransactions, ym, query, filterSpec ->
+        extraRuntimeFlow
+    ) { meta, yearTransactions, extra ->
+        val ym = extra.ym
+        val query = extra.query
+        val filterSpec = extra.filterSpec
         val ledgers = meta.ledgers
         val defaultLedger = ledgers.firstOrNull { it.isDefault } ?: ledgers.firstOrNull()
         val selectedLedgerId = when {
@@ -487,7 +534,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefs = meta.prefs,
             hideAmounts = meta.prefs.hideAmounts,
             autoOpenQuickAddOnLaunch = meta.prefs.autoOpenQuickAddOnLaunch,
-            lastUsedAccountId = meta.prefs.lastUsedAccountId
+            lastUsedAccountId = meta.prefs.lastUsedAccountId,
+            hasUpdateBadge = GitHubUpdateChecker.isRemoteNewer(
+                remote = extra.cachedUpdate?.latestVersion ?: meta.prefs.discoveredRemoteVersion,
+                current = BuildConfig.VERSION_NAME
+            ),
+            cachedUpdateInfo = extra.cachedUpdate,
+            localSnapshots = extra.snapshots
         )
     }.stateIn(
         scope = viewModelScope,
@@ -904,11 +957,101 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- V1.1: GitHub 最新版本检查 ---
+    // --- V1.1 & V1.1.2: GitHub 最新版本检查、应用内直接下载覆盖升级与本地自动快照 ---
+    fun setDailySilentUpdateCheck(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setDailySilentUpdateCheck(enabled) }
+    }
+
+    fun setEnableUpdateMirrorFallback(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setEnableUpdateMirrorFallback(enabled) }
+    }
+
+    fun refreshLocalSnapshots() {
+        viewModelScope.launch {
+            localSnapshotsFlow.value = AutoSnapshotManager.listSnapshots(getApplication())
+        }
+    }
+
+    fun createManualSnapshot(onDone: (LocalSnapshotInfo?) -> Unit = {}) {
+        viewModelScope.launch {
+            val info = AutoSnapshotManager.createSnapshotIfNonEmpty(getApplication(), db, "手动快照")
+            localSnapshotsFlow.value = AutoSnapshotManager.listSnapshots(getApplication())
+            onDone(info)
+        }
+    }
+
+    fun restoreFromLocalSnapshot(
+        snapshotPath: String,
+        syncAccountBalance: Boolean,
+        onResult: (Result<CsvImportSummary>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val fallbackLedgerId = uiState.value.activeWriteLedger?.id ?: 1L
+            val res = AutoSnapshotManager.restoreSnapshot(
+                snapshotPath = snapshotPath,
+                db = db,
+                fallbackLedgerId = fallbackLedgerId,
+                syncAccountBalance = syncAccountBalance
+            )
+            onResult(res)
+        }
+    }
+
     fun checkGitHubUpdate(onResult: (Result<GitHubVersionInfo>) -> Unit) {
         viewModelScope.launch {
             val res = GitHubUpdateChecker.checkLatestVersion()
+            res.onSuccess { info ->
+                cachedUpdateInfoFlow.value = info
+                prefsRepo.recordUpdateCheckResult(LocalDate.now().toEpochDay(), info.latestVersion)
+            }
             onResult(res)
         }
+    }
+
+    fun startInAppApkDownload(
+        info: GitHubVersionInfo,
+        preferMirrorFirst: Boolean = false,
+        onProgress: (ApkDownloadProgress) -> Unit,
+        onReadyToInstall: (File, LocalSnapshotInfo?) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        activeDownloadJob?.cancel()
+        activeDownloadJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val apkUrl = info.apkDownloadUrl
+            if (apkUrl.isNullOrBlank()) {
+                onError("远端 Release 暂未完成 APK 附件构建（GitHub Actions 可能还在打包中），请稍等 1 分钟再试")
+                return@launch
+            }
+
+            // 1. 更新前自动生成一份本地全量 CSV 快照备份（保留最近 3 份）
+            val snapshot = runCatching {
+                AutoSnapshotManager.createSnapshotIfNonEmpty(app, db, "升级${info.latestVersion}前")
+            }.getOrNull()
+            localSnapshotsFlow.value = AutoSnapshotManager.listSnapshots(app)
+
+            // 2. 启动智能双通道下载与 APK 包完整性校验
+            val res = ApkAutoUpdater.downloadAndVerifyApk(
+                context = app,
+                officialApkUrl = apkUrl,
+                versionTag = info.latestVersion,
+                enableMirrorFallback = uiState.value.prefs.enableUpdateMirrorFallback,
+                preferMirrorFirst = preferMirrorFirst,
+                onProgress = { progress ->
+                    viewModelScope.launch { onProgress(progress) }
+                }
+            )
+
+            res.onSuccess { apkFile ->
+                onReadyToInstall(apkFile, snapshot)
+            }.onFailure { err ->
+                onError(err.message ?: "安装包下载失败")
+            }
+        }
+    }
+
+    fun cancelInAppApkDownload() {
+        activeDownloadJob?.cancel()
+        activeDownloadJob = null
     }
 }

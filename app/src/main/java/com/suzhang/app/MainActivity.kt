@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -152,6 +154,7 @@ class MainActivity : ComponentActivity() {
                     bottomBar = {
                         WeReadBottomBar(
                             currentTab = currentTab,
+                            hasMineBadge = uiState.hasUpdateBadge,
                             onSelectTab = { currentTab = it }
                         )
                     }
@@ -252,7 +255,13 @@ class MainActivity : ComponentActivity() {
                                 onDeleteTag = viewModel::deleteTag,
                                 onExportCsv = viewModel::exportBillsToCsvUri,
                                 onImportCsv = viewModel::importBillsFromCsvUri,
-                                onCheckGitHubUpdate = viewModel::checkGitHubUpdate
+                                onCheckGitHubUpdate = viewModel::checkGitHubUpdate,
+                                onSetDailySilentCheck = viewModel::setDailySilentUpdateCheck,
+                                onSetEnableMirrorFallback = viewModel::setEnableUpdateMirrorFallback,
+                                onStartInAppApkDownload = viewModel::startInAppApkDownload,
+                                onCancelInAppApkDownload = viewModel::cancelInAppApkDownload,
+                                onCreateManualSnapshot = viewModel::createManualSnapshot,
+                                onRestoreLocalSnapshot = viewModel::restoreFromLocalSnapshot
                             )
                         }
                     }
@@ -310,6 +319,7 @@ private data class BottomNavItem(
 @Composable
 private fun WeReadBottomBar(
     currentTab: Int,
+    hasMineBadge: Boolean = false,
     onSelectTab: (Int) -> Unit
 ) {
     val navItems = remember {
@@ -349,12 +359,24 @@ private fun WeReadBottomBar(
                         .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
-                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                        contentDescription = item.label,
-                        tint = if (selected) WeReadBlue else Color(0xFF686B73),
-                        modifier = Modifier.size(23.dp)
-                    )
+                    Box {
+                        Icon(
+                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                            contentDescription = item.label,
+                            tint = if (selected) WeReadBlue else Color(0xFF686B73),
+                            modifier = Modifier.size(23.dp)
+                        )
+                        if (index == 3 && hasMineBadge) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 3.dp, y = (-1).dp)
+                                    .size(8.dp)
+                                    .border(1.2.dp, WeReadCard, CircleShape)
+                                    .background(WeReadBlue, CircleShape)
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = item.label,

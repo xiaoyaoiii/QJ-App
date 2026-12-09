@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,12 +30,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
-import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Star
@@ -43,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -86,20 +89,26 @@ import com.suzhang.app.ui.theme.WeReadBlue
 import com.suzhang.app.ui.theme.WeReadBlueSoft
 import com.suzhang.app.ui.theme.WeReadCard
 import com.suzhang.app.ui.theme.WeReadDangerRed
+import com.suzhang.app.ui.theme.WeReadIncomeGreen
 import com.suzhang.app.ui.theme.WeReadSurfaceGray
 import com.suzhang.app.ui.theme.WeReadTextPrimary
 import com.suzhang.app.ui.theme.WeReadTextSecondary
 import com.suzhang.app.ui.theme.WeReadTextTertiary
+import com.suzhang.app.util.ApkAutoUpdater
+import com.suzhang.app.util.ApkDownloadProgress
 import com.suzhang.app.util.CsvExportScope
 import com.suzhang.app.util.CsvImportSummary
 import com.suzhang.app.util.GitHubUpdateChecker
 import com.suzhang.app.util.GitHubVersionInfo
+import com.suzhang.app.util.LocalSnapshotInfo
 import com.suzhang.app.util.MoneyUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -125,7 +134,19 @@ fun MineScreen(
     onDeleteTag: (TagEntity) -> Unit,
     onExportCsv: (Uri, CsvExportScope, (Result<Int>) -> Unit) -> Unit,
     onImportCsv: (Uri, Boolean, (Result<CsvImportSummary>) -> Unit) -> Unit,
-    onCheckGitHubUpdate: ((Result<GitHubVersionInfo>) -> Unit) -> Unit
+    onCheckGitHubUpdate: ((Result<GitHubVersionInfo>) -> Unit) -> Unit,
+    onSetDailySilentCheck: (Boolean) -> Unit,
+    onSetEnableMirrorFallback: (Boolean) -> Unit,
+    onStartInAppApkDownload: (
+        GitHubVersionInfo,
+        Boolean,
+        (ApkDownloadProgress) -> Unit,
+        (File, LocalSnapshotInfo?) -> Unit,
+        (String) -> Unit
+    ) -> Unit,
+    onCancelInAppApkDownload: () -> Unit,
+    onCreateManualSnapshot: ((LocalSnapshotInfo?) -> Unit) -> Unit,
+    onRestoreLocalSnapshot: (String, Boolean, (Result<CsvImportSummary>) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -144,17 +165,70 @@ fun MineScreen(
     var syncBalanceOnImport by remember { mutableStateOf(true) }
     var csvFeedbackDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    // GitHub 版本更新检查状态
+    // GitHub 检查与应用内直接下载覆盖升级状态
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateInfoDialog by remember { mutableStateOf<GitHubVersionInfo?>(null) }
     var updateErrorDialog by remember { mutableStateOf<String?>(null) }
 
+    var isDownloadingApk by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf<ApkDownloadProgress?>(null) }
+    var downloadErrorText by remember { mutableStateOf<String?>(null) }
+    var pendingInstallApkFile by remember { mutableStateOf<File?>(null) }
+
+    // 首次开启「允许安装未知应用」系统设置页返回后，自动继续拉起覆盖安装界面
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val targetApk = pendingInstallApkFile
+        if (targetApk != null && targetApk.exists() && ApkAutoUpdater.canRequestPackageInstalls(context)) {
+            pendingInstallApkFile = null
+            ApkAutoUpdater.launchSystemOverlayInstaller(context, targetApk).onFailure { err ->
+                Toast.makeText(context, "拉起安装器失败：${err.localizedMessage}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun triggerOverlayInstall(apkFile: File) {
+        if (ApkAutoUpdater.canRequestPackageInstalls(context)) {
+            ApkAutoUpdater.launchSystemOverlayInstaller(context, apkFile).onFailure { err ->
+                Toast.makeText(context, "无法拉起系统安装界面：${err.localizedMessage}", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            pendingInstallApkFile = apkFile
+            Toast.makeText(context, "首次应用内更新请开启「允许来自此来源的应用」，开启返回后将自动继续覆盖安装", Toast.LENGTH_LONG).show()
+            unknownSourcesLauncher.launch(ApkAutoUpdater.buildManageUnknownAppSourcesIntent(context))
+        }
+    }
+
+    fun startDownloadFlow(info: GitHubVersionInfo, preferMirrorFirst: Boolean = false) {
+        isDownloadingApk = true
+        downloadErrorText = null
+        downloadProgress = ApkDownloadProgress("准备本地快照备份...", 0L, -1L, 0)
+        onStartInAppApkDownload(
+            info,
+            preferMirrorFirst,
+            { prog -> downloadProgress = prog },
+            { apkFile, _ ->
+                isDownloadingApk = false
+                updateInfoDialog = null
+                downloadProgress = null
+                triggerOverlayInstall(apkFile)
+            },
+            { errMsg ->
+                isDownloadingApk = false
+                downloadErrorText = errMsg
+            }
+        )
+    }
+
     fun triggerVersionCheck() {
         if (isCheckingUpdate) return
+        // 如果后台静默检查已经拿到新版本详情，也可立即刷新拉取最新附件链接
         isCheckingUpdate = true
         onCheckGitHubUpdate { res ->
             isCheckingUpdate = false
             res.onSuccess { info ->
+                downloadErrorText = null
                 updateInfoDialog = info
             }.onFailure { err ->
                 updateErrorDialog = err.message ?: "无法连接到 GitHub"
@@ -235,6 +309,8 @@ fun MineScreen(
             onOpenCsvSheet = { showCsvSheet = true },
             onCheckGitHubUpdate = { triggerVersionCheck() },
             onOpenGitHubRepo = { openExternalBrowser(GitHubUpdateChecker.REPO_WEB_URL) },
+            onSetDailySilentCheck = onSetDailySilentCheck,
+            onSetEnableMirrorFallback = onSetEnableMirrorFallback,
             onSetFontStyle = onSetFontStyle,
             onSetFontScale = onSetFontScale,
             onSetAutoOpenQuickAdd = onSetAutoOpenQuickAdd,
@@ -263,7 +339,7 @@ fun MineScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. 顶部工具行：右上角图四同款双滑块设置按钮
+            // 1. 顶部工具行：右上角双滑块设置按钮（有新版本时带克制小蓝点）
             item(key = "top_action_bar") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -271,17 +347,28 @@ fun MineScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { showSettingsPage = true }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Tune,
-                            contentDescription = "设置",
-                            tint = WeReadTextPrimary,
-                            modifier = Modifier.size(23.dp)
-                        )
+                        Box {
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = "设置",
+                                tint = WeReadTextPrimary,
+                                modifier = Modifier.size(23.dp)
+                            )
+                            if (uiState.hasUpdateBadge) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 2.dp, y = (-2).dp)
+                                        .size(7.dp)
+                                        .background(WeReadBlue, CircleShape)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // 2. 参考图四：个人头像 + 昵称 + 蓝色星标徽章 + 右箭头编辑资料
+            // 2. 个人头像 + 昵称 + 星标徽章
             item(key = "profile_header") {
                 Row(
                     modifier = Modifier
@@ -399,7 +486,7 @@ fun MineScreen(
                 }
             }
 
-            // 4. 参考图四双列圆底图标小白卡（2x2）
+            // 4. 双列圆底图标小白卡（2x2）
             item(key = "grid_row_1") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -482,7 +569,7 @@ fun MineScreen(
                 }
             }
 
-            // 6. 设置与版本更新快捷入口卡片
+            // 6. 设置与应用内一键覆盖更新入口卡片
             item(key = "quick_tools_card") {
                 WeReadWhiteCard(contentPadding = PaddingValues(vertical = 6.dp, horizontal = 16.dp)) {
                     MineListRow(
@@ -494,11 +581,18 @@ fun MineScreen(
                         showSettingsPage = true
                     }
                     WeReadThinDivider()
+                    val remoteVer = uiState.cachedUpdateInfo?.latestVersion ?: uiState.prefs.discoveredRemoteVersion
+                    val updateTrailing = when {
+                        isCheckingUpdate -> "检查中..."
+                        uiState.hasUpdateBadge -> "发现新版 $remoteVer"
+                        else -> "当前 ${BuildConfig.VERSION_NAME}"
+                    }
                     MineListRow(
                         iconKey = "adjust",
                         colorIndex = 6,
-                        title = "检查 GitHub 最新版本",
-                        trailing = if (isCheckingUpdate) "检查中..." else "当前 ${BuildConfig.VERSION_NAME}"
+                        title = "检查应用更新",
+                        trailing = updateTrailing,
+                        highlightTrailingBlue = uiState.hasUpdateBadge
                     ) {
                         triggerVersionCheck()
                     }
@@ -507,123 +601,202 @@ fun MineScreen(
         }
     }
 
-    // --- CSV 导出与导入底部操作抽屉 ---
+    // --- CSV 导出、导入与本地自动快照恢复抽屉 ---
     if (showCsvSheet) {
         ModalBottomSheet(
             onDismissRequest = { showCsvSheet = false },
             containerColor = WeReadCard,
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         ) {
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("CSV 表格账单导出与导入", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                item(key = "csv_title") {
+                    Text("CSV 账单导出导入与本地快照", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
 
                 // 1. 导出区块
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(WeReadBackground)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.FileDownload, contentDescription = null, tint = WeReadBlue, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("导出账单为 CSV 表格", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Text(
-                        text = "自动采用 UTF-8 BOM 编码，用电脑 Excel 或手机 WPS 打开中文不乱码。",
-                        fontSize = 12.sp,
-                        color = WeReadTextTertiary
-                    )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CsvExportScope.entries.forEach { sp ->
-                            WeReadCapsuleChip(
-                                text = sp.title,
-                                selected = pendingExportScope == sp,
-                                onClick = { pendingExportScope = sp },
-                                backgroundColor = if (pendingExportScope == sp) WeReadBlueSoft else WeReadCard
-                            )
-                        }
-                    }
-                    Box(
+                item(key = "csv_export_box") {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(WeReadBlue)
-                            .clickable {
-                                val dateTag = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)
-                                showCsvSheet = false
-                                createCsvDocumentLauncher.launch("轻记账单_$dateTag.csv")
-                            },
-                        contentAlignment = Alignment.Center
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(WeReadBackground)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("选择保存位置并导出 CSV", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.FileDownload, contentDescription = null, tint = WeReadBlue, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("导出账单为 CSV 表格", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            text = "自动采用 UTF-8 BOM 编码，用电脑 Excel 或手机 WPS 双击打开中文零乱码。",
+                            fontSize = 12.sp,
+                            color = WeReadTextTertiary
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CsvExportScope.entries.forEach { sp ->
+                                WeReadCapsuleChip(
+                                    text = sp.title,
+                                    selected = pendingExportScope == sp,
+                                    onClick = { pendingExportScope = sp },
+                                    backgroundColor = if (pendingExportScope == sp) WeReadBlueSoft else WeReadCard
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(WeReadBlue)
+                                .clickable {
+                                    val dateTag = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)
+                                    showCsvSheet = false
+                                    createCsvDocumentLauncher.launch("轻记账单_$dateTag.csv")
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("选择保存位置并导出 CSV", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
 
                 // 2. 导入区块
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(WeReadBackground)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.FileUpload, contentDescription = null, tint = WeReadBlue, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("从 CSV 表格导入账单", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Text(
-                        text = "自动兼容：① 轻记导出的标准 CSV ② 微信支付官方 CSV 账单 ③ 支付宝官方 CSV 账单 ④ 自定义 Excel CSV（自动识别 UTF-8 / GBK 编码并防重复入账）。",
-                        fontSize = 12.sp,
-                        color = WeReadTextTertiary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("导入时同步增减账户余额", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("仅补录旧账且当前余额已校准时可关闭", fontSize = 11.sp, color = WeReadTextTertiary)
-                        }
-                        Switch(
-                            checked = syncBalanceOnImport,
-                            onCheckedChange = { syncBalanceOnImport = it },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = WeReadBlue
-                            )
-                        )
-                    }
-                    Box(
+                item(key = "csv_import_box") {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(WeReadBlueSoft)
-                            .clickable {
-                                showCsvSheet = false
-                                openCsvDocumentLauncher.launch(arrayOf("*/*"))
-                            },
-                        contentAlignment = Alignment.Center
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(WeReadBackground)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("选择手机中的 CSV 文件导入", color = WeReadBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.FileUpload, contentDescription = null, tint = WeReadBlue, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("从 CSV 表格导入账单", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            text = "兼容轻记标准 CSV、微信支付官方 CSV、支付宝官方 CSV 与自定义 Excel CSV（自动识别 UTF-8 / GBK 编码并防重）。",
+                            fontSize = 12.sp,
+                            color = WeReadTextTertiary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("导入时同步增减账户余额", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text("仅补录历史旧账且当前余额已准时可关闭", fontSize = 11.sp, color = WeReadTextTertiary)
+                            }
+                            Switch(
+                                checked = syncBalanceOnImport,
+                                onCheckedChange = { syncBalanceOnImport = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = WeReadBlue
+                                )
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(WeReadBlueSoft)
+                                .clickable {
+                                    showCsvSheet = false
+                                    openCsvDocumentLauncher.launch(arrayOf("*/*"))
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("选择手机中的 CSV 文件导入", color = WeReadBlue, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                // 3. 本地自动备份快照（更新前自动保留最近 3 份）
+                item(key = "local_snapshots_box") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(WeReadBackground)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.History, contentDescription = null, tint = WeReadBlue, modifier = Modifier.size(19.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("本地安全快照（最近 3 份）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            WeReadCapsuleChip(
+                                text = "+ 立即快照",
+                                selected = false,
+                                backgroundColor = WeReadCard,
+                                textColor = WeReadBlue,
+                                onClick = {
+                                    onCreateManualSnapshot { snap ->
+                                        if (snap != null) {
+                                            Toast.makeText(context, "已生成本地快照备份", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "当前还没有可备份的账单记录", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        Text(
+                            text = "每次应用内点击升级前会自动在此留存一份全量账单快照，随时可一键防重恢复。",
+                            fontSize = 11.sp,
+                            color = WeReadTextTertiary
+                        )
+                        if (uiState.localSnapshots.isEmpty()) {
+                            Text("暂无本地快照记录", fontSize = 12.sp, color = WeReadTextTertiary)
+                        } else {
+                            uiState.localSnapshots.forEach { snap ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(WeReadCard)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(snap.fileName, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                        Text("${snap.createdTimeFormatted} · ${snap.sizeBytes / 1024} KB", fontSize = 10.sp, color = WeReadTextTertiary)
+                                    }
+                                    WeReadCapsuleChip(
+                                        text = "恢复",
+                                        selected = true,
+                                        onClick = {
+                                            showCsvSheet = false
+                                            onRestoreLocalSnapshot(snap.absolutePath, false) { res ->
+                                                res.onSuccess { summary ->
+                                                    csvFeedbackDialog = "本地快照恢复完成" to "恢复导入 ${summary.importedCount} 笔，自动跳过已存在记录 ${summary.skippedDuplicateCount} 笔。"
+                                                }.onFailure { err ->
+                                                    csvFeedbackDialog = "快照恢复失败" to (err.message ?: "读取失败")
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "csv_bottom_space") {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
             }
         }
     }
@@ -644,11 +817,16 @@ fun MineScreen(
         )
     }
 
-    // --- GitHub 最新版本检查结果弹窗 ---
+    // --- GitHub 最新版本检查与应用内直接下载覆盖升级弹窗 ---
     if (updateInfoDialog != null) {
         val info = updateInfoDialog!!
         AlertDialog(
-            onDismissRequest = { updateInfoDialog = null },
+            onDismissRequest = {
+                if (!isDownloadingApk) {
+                    updateInfoDialog = null
+                    downloadErrorText = null
+                }
+            },
             containerColor = WeReadCard,
             title = {
                 Text(
@@ -658,30 +836,106 @@ fun MineScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "本地版本：${info.currentVersion}  ·  GitHub 最新：${info.latestVersion}",
                         fontSize = 12.sp,
                         color = WeReadBlue,
                         fontWeight = FontWeight.Medium
                     )
-                    Text(
-                        text = info.releaseNotes,
-                        fontSize = 13.sp,
-                        color = WeReadTextSecondary
-                    )
+
+                    if (isDownloadingApk) {
+                        val prog = downloadProgress
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(WeReadBackground)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "✓ 已自动保存更新前本地账单快照",
+                                fontSize = 11.sp,
+                                color = WeReadIncomeGreen,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "正在下载（${prog?.channelName ?: "连接中"}）...",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WeReadTextPrimary
+                            )
+                            if (prog != null && prog.percent in 0..100 && prog.totalBytes > 0L) {
+                                LinearProgressIndicator(
+                                    progress = { prog.percent / 100f },
+                                    color = WeReadBlue,
+                                    trackColor = WeReadCard,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(7.dp)
+                                        .clip(CircleShape)
+                                )
+                                val dlMb = String.format(Locale.US, "%.2f", prog.downloadedBytes / 1048576.0)
+                                val totMb = String.format(Locale.US, "%.2f", prog.totalBytes / 1048576.0)
+                                Text(
+                                    text = "$dlMb MB / $totMb MB (${prog.percent}%) · 下载完成后自动弹出覆盖安装",
+                                    fontSize = 11.sp,
+                                    color = WeReadTextTertiary
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = WeReadBlue,
+                                    trackColor = WeReadCard,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(7.dp)
+                                        .clip(CircleShape)
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = info.releaseNotes,
+                            fontSize = 13.sp,
+                            color = WeReadTextSecondary
+                        )
+                        if (downloadErrorText != null) {
+                            Text(
+                                text = downloadErrorText!!,
+                                fontSize = 12.sp,
+                                color = WeReadDangerRed
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
-                if (info.hasNewerVersion) {
+                if (isDownloadingApk) {
                     TextButton(
                         onClick = {
-                            val url = info.apkDownloadUrl ?: info.htmlPageUrl
-                            updateInfoDialog = null
-                            openExternalBrowser(url)
+                            onCancelInAppApkDownload()
+                            isDownloadingApk = false
+                            downloadProgress = null
                         }
                     ) {
-                        Text("下载最新 APK", color = WeReadBlue, fontWeight = FontWeight.Bold)
+                        Text("取消下载", color = WeReadDangerRed)
+                    }
+                } else if (info.hasNewerVersion) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (downloadErrorText != null) {
+                            TextButton(
+                                onClick = { startDownloadFlow(info, preferMirrorFirst = true) }
+                            ) {
+                                Text("用镜像加速重试", color = WeReadBlue, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            TextButton(
+                                onClick = { startDownloadFlow(info, preferMirrorFirst = false) }
+                            ) {
+                                Text("直接下载并覆盖更新", color = WeReadBlue, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 } else {
                     TextButton(onClick = { updateInfoDialog = null }) {
@@ -690,14 +944,23 @@ fun MineScreen(
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        val url = info.htmlPageUrl
-                        updateInfoDialog = null
-                        openExternalBrowser(url)
+                if (!isDownloadingApk) {
+                    TextButton(
+                        onClick = {
+                            val url = if (downloadErrorText != null) {
+                                info.apkDownloadUrl ?: info.htmlPageUrl
+                            } else {
+                                info.htmlPageUrl
+                            }
+                            updateInfoDialog = null
+                            openExternalBrowser(url)
+                        }
+                    ) {
+                        Text(
+                            text = if (downloadErrorText != null) "改用浏览器下载" else "查看 GitHub",
+                            color = WeReadTextSecondary
+                        )
                     }
-                ) {
-                    Text("查看 GitHub 页面", color = WeReadTextSecondary)
                 }
             }
         )
@@ -717,7 +980,7 @@ fun MineScreen(
                         openExternalBrowser(GitHubUpdateChecker.RELEASES_WEB_URL)
                     }
                 ) {
-                    Text("浏览器打开 Releases 页", color = WeReadBlue)
+                    Text("打开 GitHub Releases", color = WeReadBlue)
                 }
             },
             dismissButton = {
@@ -1105,9 +1368,6 @@ fun MineScreen(
     }
 }
 
-/**
- * 独立《设置》二级页面：新增「CSV 账单导出与导入」与「GitHub 最新版本检查与更新」。
- */
 @Composable
 private fun SettingsSubPage(
     uiState: MainUiState,
@@ -1117,6 +1377,8 @@ private fun SettingsSubPage(
     onOpenCsvSheet: () -> Unit,
     onCheckGitHubUpdate: () -> Unit,
     onOpenGitHubRepo: () -> Unit,
+    onSetDailySilentCheck: (Boolean) -> Unit,
+    onSetEnableMirrorFallback: (Boolean) -> Unit,
     onSetFontStyle: (AppFontStyle) -> Unit,
     onSetFontScale: (AppFontScale) -> Unit,
     onSetAutoOpenQuickAdd: (Boolean) -> Unit,
@@ -1178,7 +1440,7 @@ private fun SettingsSubPage(
                 }
             }
 
-            // 2. CSV 表格账单导出与导入卡片（V1.1 新增）
+            // 2. CSV 表格账单导出导入与本地快照卡片
             item(key = "settings_csv") {
                 WeReadWhiteCard(
                     contentPadding = PaddingValues(16.dp),
@@ -1188,29 +1450,46 @@ private fun SettingsSubPage(
                         MinimalIconBadge("alipay", 4, size = 38.dp)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("账单导出与导入（CSV 表格）", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text("导出 Excel 无乱码表格，支持导入本应用及微信/支付宝 CSV", fontSize = 12.sp, color = WeReadTextTertiary)
+                            Text("账单导出导入与快照（CSV）", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("Excel 无乱码导出、多格式防重导入及最近 3 份自动快照恢复", fontSize = 12.sp, color = WeReadTextTertiary)
                         }
                         Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = WeReadTextTertiary)
                     }
                 }
             }
 
-            // 3. GitHub 最新版本检查卡片（V1.1 新增）
+            // 3. GitHub 应用内免浏览器直接覆盖更新卡片（V1.1.2 核心升级）
             item(key = "settings_github_update") {
                 WeReadWhiteCard(contentPadding = PaddingValues(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         MinimalIconBadge("flight", 1, size = 38.dp)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("版本更新（GitHub）", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("应用内覆盖更新", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                if (uiState.hasUpdateBadge) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    val rVer = uiState.cachedUpdateInfo?.latestVersion ?: uiState.prefs.discoveredRemoteVersion
+                                    Text(
+                                        text = "有新版 $rVer",
+                                        fontSize = 10.sp,
+                                        color = WeReadBlue,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(WeReadBlueSoft)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Text(
-                                text = "当前版本：${BuildConfig.VERSION_NAME}  ·  仓库：xiaoyaoiii/QJ-App",
+                                text = "当前版本：${BuildConfig.VERSION_NAME} · 免跳浏览器后台下载直装",
                                 fontSize = 12.sp,
                                 color = WeReadTextTertiary
                             )
                         }
                     }
+
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1218,7 +1497,7 @@ private fun SettingsSubPage(
                     ) {
                         Row(
                             modifier = Modifier
-                                .weight(1.3f)
+                                .weight(1.35f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(WeReadBlue)
@@ -1233,17 +1512,17 @@ private fun SettingsSubPage(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("正在检查...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("正在检测...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             } else {
                                 Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("获取 GitHub 最新版本", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("检查并下载最新更新", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
                         Row(
                             modifier = Modifier
-                                .weight(0.9f)
+                                .weight(0.85f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(WeReadSurfaceGray)
@@ -1251,11 +1530,27 @@ private fun SettingsSubPage(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Outlined.OpenInNew, contentDescription = null, tint = WeReadTextSecondary, modifier = Modifier.size(15.dp))
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = WeReadTextSecondary, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("打开仓库", color = WeReadTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("仓库主页", color = WeReadTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    WeReadThinDivider()
+                    SettingsSwitchRow(
+                        title = "每日静默检测新版（小蓝点提示）",
+                        subtitle = "每天最多后台检测 1 次，绝不弹窗打断 3 秒记账",
+                        checked = uiState.prefs.dailySilentUpdateCheck,
+                        onCheckedChange = onSetDailySilentCheck
+                    )
+                    WeReadThinDivider()
+                    SettingsSwitchRow(
+                        title = "国内网络智能双通道下载加速",
+                        subtitle = "GitHub 官方直连超时时自动切换公益加速通道",
+                        checked = uiState.prefs.enableUpdateMirrorFallback,
+                        onCheckedChange = onSetEnableMirrorFallback
+                    )
                 }
             }
 
@@ -1375,7 +1670,7 @@ private fun SettingsSubPage(
                 }
             }
 
-            // 7. 实用测试工具与关于
+            // 7. 演示与清理工具
             item(key = "settings_data_tools") {
                 WeReadWhiteCard(contentPadding = PaddingValues(16.dp)) {
                     Text("演示与清理工具", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -1409,7 +1704,7 @@ private fun SettingsSubPage(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "轻记 ${BuildConfig.VERSION_NAME} · 纯本地离线 Android 原生架构",
+                        text = "轻记 ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · 纯本地离线 Android 原生架构",
                         fontSize = 11.sp,
                         color = WeReadTextTertiary
                     )
@@ -1499,6 +1794,7 @@ private fun MineListRow(
     colorIndex: Int,
     title: String,
     trailing: String,
+    highlightTrailingBlue: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
@@ -1511,7 +1807,20 @@ private fun MineListRow(
         MinimalIconBadge(iconKey, colorIndex, size = 32.dp)
         Spacer(modifier = Modifier.width(12.dp))
         Text(title, fontSize = 15.sp, color = WeReadTextPrimary, modifier = Modifier.weight(1f))
-        Text(trailing, fontSize = 12.sp, color = WeReadTextTertiary)
+        if (highlightTrailingBlue) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .background(WeReadBlue, CircleShape)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+        }
+        Text(
+            text = trailing,
+            fontSize = 12.sp,
+            color = if (highlightTrailingBlue) WeReadBlue else WeReadTextTertiary,
+            fontWeight = if (highlightTrailingBlue) FontWeight.SemiBold else FontWeight.Normal
+        )
         Icon(
             imageVector = Icons.Outlined.ChevronRight,
             contentDescription = null,

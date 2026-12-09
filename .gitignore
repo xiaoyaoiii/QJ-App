@@ -6,8 +6,11 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# Local machine SDK paths
+# Local machine SDK & private signing configuration
 local.properties
+keystore.properties
+/本地签名密钥备份*/
+/导入账单/
 
 # Android Studio / IntelliJ IDEA
 .idea/
@@ -15,7 +18,7 @@ local.properties
 *.ipr
 *.iws
 
-# Keystores
+# Keystores (never commit private signing keys to public repo)
 *.jks
 *.keystore
 

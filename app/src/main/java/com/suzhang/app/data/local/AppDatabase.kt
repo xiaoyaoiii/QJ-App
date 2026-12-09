@@ -61,7 +61,6 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "suzhang_bookkeeping.db"
                 )
-                    .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
             }
