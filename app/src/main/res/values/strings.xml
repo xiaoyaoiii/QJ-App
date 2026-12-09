@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">轻记</string>
+    <string name="shortcut_quick_add_short">记一笔</string>
+    <string name="shortcut_quick_add_long">立即记一笔</string>
+</resources>

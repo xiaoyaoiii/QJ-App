@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist WeChat-Read Blue Ledger Book Card -->
+    <path
+        android:fillColor="#1B88EE"
+        android:pathData="M34,27h40c3.31,0 6,2.69 6,6v42c0,3.31 -2.69,6 -6,6H34c-3.31,0 -6,-2.69 -6,-6V33C28,29.69 30.69,27 34,27z" />
+    <!-- Pure white crisp horizontal lines & bookmark accent -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,42h24v3.5h-24zM38,52h32v3.5h-32zM38,62h18v3.5h-18z" />
+    <path
+        android:fillColor="#A7D4FF"
+        android:pathData="M65,27h7v14l-3.5,-2.5L65,41V27z" />
+</vector>
