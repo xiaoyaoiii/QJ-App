@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suzhang.app.data.local.entity.AccountEntity
 import com.suzhang.app.data.local.entity.AccountType
+import com.suzhang.app.data.local.entity.CategoryEntity
 import com.suzhang.app.data.local.entity.CategoryType
 import com.suzhang.app.data.local.entity.TransactionType
 import com.suzhang.app.data.local.entity.TransactionWithDetails
@@ -69,6 +71,7 @@ import com.suzhang.app.ui.theme.WeReadBackground
 import com.suzhang.app.ui.theme.WeReadBlue
 import com.suzhang.app.ui.theme.WeReadBlueSoft
 import com.suzhang.app.ui.theme.WeReadCard
+import com.suzhang.app.ui.theme.WeReadDangerRed
 import com.suzhang.app.ui.theme.WeReadIncomeGreen
 import com.suzhang.app.ui.theme.WeReadSurfaceGray
 import com.suzhang.app.ui.theme.WeReadTextPrimary
@@ -92,6 +95,7 @@ fun QuickRecordSheet(
     onQuickCreateSubCategory: (Long, CategoryType, String, String, Int, (Long) -> Unit) -> Unit,
     onQuickCreateTag: (String, (Long) -> Unit) -> Unit,
     onReorderCategories: (Long, List<Long>) -> Unit = { _, _ -> },
+    onArchiveCategory: (Long) -> Unit = {},
     onLoadNoteSuggestions: (Long, Long, (List<String>) -> Unit) -> Unit = { _, _, _ -> }
 ) {
     val currency = LocalCurrencySymbol.current
@@ -201,7 +205,10 @@ fun QuickRecordSheet(
         ledgerCategories.filter { it.parentId == selectedParentId }
     }
 
-    // V1.2: 分类历史常用备注联想词（选分类后自动加载，免切输入法打字）
+    // 类桌面长按微晃动编辑状态（同时覆盖大类与二级小类小框）
+    var isCategoryEditMode by remember { mutableStateOf(false) }
+    var confirmDeletingParent by remember { mutableStateOf<CategoryEntity?>(null) }
+
     var noteSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(selectedParentId, selectedSubCategoryId, txType) {
         if (txType == TransactionType.TRANSFER || selectedParentId <= 0L) {
@@ -226,6 +233,10 @@ fun QuickRecordSheet(
     var validationTip by remember { mutableStateOf<String?>(null) }
 
     fun submit(keepOpenForAnother: Boolean) {
+        if (isCategoryEditMode) {
+            isCategoryEditMode = false
+            return
+        }
         val cents = MoneyUtils.evaluateExpressionToCents(expression, allowZero = false)
         if (cents == null || cents <= 0L) {
             validationTip = "请输入大于 0 的金额"
@@ -302,16 +313,19 @@ fun QuickRecordSheet(
                 ) {
                     TypeSwitchTab("支出", txType == TransactionType.EXPENSE) {
                         txType = TransactionType.EXPENSE
+                        isCategoryEditMode = false
                         validationTip = null
                     }
                     Spacer(modifier = Modifier.width(24.dp))
                     TypeSwitchTab("收入", txType == TransactionType.INCOME) {
                         txType = TransactionType.INCOME
+                        isCategoryEditMode = false
                         validationTip = null
                     }
                     Spacer(modifier = Modifier.width(24.dp))
                     TypeSwitchTab("转账/还款", txType == TransactionType.TRANSFER) {
                         txType = TransactionType.TRANSFER
+                        isCategoryEditMode = false
                         validationTip = null
                     }
                 }
@@ -349,7 +363,7 @@ fun QuickRecordSheet(
                 ) {
                     if (note.isEmpty()) {
                         Text(
-                            text = if (txType == TransactionType.TRANSFER) "添加转账/还款备注..." else "点此填写备注（长按图标可拖动排序）",
+                            text = if (txType == TransactionType.TRANSFER) "添加转账/还款备注..." else "点此填备注（长按分类可编辑排序）",
                             color = WeReadTextTertiary,
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -379,8 +393,7 @@ fun QuickRecordSheet(
                 )
             }
 
-            // V1.2: 分类历史备注一键联想胶囊条（仅在该分类有历史备注时顺滑浮出）
-            AnimatedVisibility(visible = noteSuggestions.isNotEmpty() && txType != TransactionType.TRANSFER) {
+            AnimatedVisibility(visible = noteSuggestions.isNotEmpty() && txType != TransactionType.TRANSFER && !isCategoryEditMode) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -396,9 +409,7 @@ fun QuickRecordSheet(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(if (isChosen) WeReadBlueSoft else WeReadSurfaceGray)
-                                .clickable {
-                                    note = if (isChosen) "" else suggestion
-                                }
+                                .clickable { note = if (isChosen) "" else suggestion }
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
@@ -408,6 +419,34 @@ fun QuickRecordSheet(
                                 fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Normal
                             )
                         }
+                    }
+                }
+            }
+
+            // 编辑态顶部提示横幅 + 完成按钮
+            AnimatedVisibility(visible = isCategoryEditMode && txType != TransactionType.TRANSFER) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(WeReadBlueSoft)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "按住小框丝滑拖动排序，点 × 删除",
+                        fontSize = 12.sp,
+                        color = WeReadBlue,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(WeReadBlue)
+                            .clickable { isCategoryEditMode = false }
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("完成", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -423,7 +462,7 @@ fun QuickRecordSheet(
 
             WeReadThinDivider()
 
-            // 3. 中部核心选择区（支持长按就地二维拖拽的一级大类网格 + 支持长按横向拖拽的二级子类胶囊条）
+            // 3. 中部核心选择区（桌面式长按微晃动 4 列大类网格 + 4 列二级小类小框网格）
             if (txType == TransactionType.TRANSFER) {
                 val sourceAcc = uiState.accounts.firstOrNull { it.id == selectedAccountId }
                 val targetAcc = uiState.accounts.firstOrNull { it.id == selectedTargetAccountId }
@@ -453,60 +492,130 @@ fun QuickRecordSheet(
                     )
                 }
             } else {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 152.dp, max = 212.dp)
+                        .heightIn(min = 160.dp, max = 264.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    DraggableCategoryFourGrid(
-                        categories = parentCategories,
-                        selectedCategoryId = selectedParentId,
-                        onSelectCategory = { parentCat ->
+                    LauncherEditableGrid(
+                        items = parentCategories,
+                        keySelector = { it.id },
+                        columns = 4,
+                        cellHeight = 72.dp,
+                        isEditMode = isCategoryEditMode,
+                        onEditModeChange = { isCategoryEditMode = it },
+                        onNormalClick = { parentCat ->
                             selectedParentId = parentCat.id
                             selectedSubCategoryId = 0L
                         },
+                        onDeleteClick = { parentCat ->
+                            confirmDeletingParent = parentCat
+                        },
                         onOrderCommitted = { orderedParentIds ->
                             onReorderCategories(activeLedgerId, orderedParentIds)
-                        }
-                    )
-                }
-
-                // 二级子类胶囊快捷条（支持长按左右拖动调换二级小类顺序）
-                AnimatedVisibility(visible = selectedParentId > 0L) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(WeReadBackground)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val parentName = parentCategories.firstOrNull { it.id == selectedParentId }?.name ?: "大类"
-                        WeReadCapsuleChip(
-                            text = "$parentName（直记）",
-                            selected = selectedSubCategoryId == 0L,
-                            onClick = { selectedSubCategoryId = 0L },
-                            backgroundColor = if (selectedSubCategoryId == 0L) WeReadBlueSoft else WeReadCard
-                        )
-                        if (currentSubCategories.isNotEmpty()) {
-                            DraggableSubCategoryRow(
-                                subCategories = currentSubCategories,
-                                selectedSubId = selectedSubCategoryId,
-                                onSelectSub = { sub -> selectedSubCategoryId = sub.id },
-                                onOrderCommitted = { orderedSubIds ->
-                                    onReorderCategories(activeLedgerId, orderedSubIds)
-                                }
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalGap = 8.dp,
+                        verticalGap = 8.dp,
+                        cornerRadius = 12.dp
+                    ) { cat, _, isDragging ->
+                        val isSelected = cat.id == selectedParentId
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            MinimalIconBadge(
+                                iconKey = cat.iconKey,
+                                colorIndex = cat.colorIndex,
+                                size = 38.dp,
+                                selected = isSelected || isDragging
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = cat.name,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected || isDragging) WeReadBlue else WeReadTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        WeReadCapsuleChip(
-                            text = "+ 子类",
-                            selected = false,
-                            onClick = { showNewSubCatDialog = true },
-                            backgroundColor = WeReadCard,
-                            textColor = WeReadBlue
-                        )
+                    }
+
+                    // 二级子类小框区域（同样支持长按变微晃动编辑态 + 右上角小 × 秒删 + 二维丝滑拖动！）
+                    if (selectedParentId > 0L) {
+                        val parentName = parentCategories.firstOrNull { it.id == selectedParentId }?.name ?: "大类"
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(WeReadBackground)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                WeReadCapsuleChip(
+                                    text = "$parentName（直记）",
+                                    selected = selectedSubCategoryId == 0L,
+                                    onClick = { selectedSubCategoryId = 0L },
+                                    backgroundColor = if (selectedSubCategoryId == 0L) WeReadBlueSoft else WeReadCard
+                                )
+                                WeReadCapsuleChip(
+                                    text = "+ 子类",
+                                    selected = false,
+                                    onClick = { showNewSubCatDialog = true },
+                                    backgroundColor = WeReadCard,
+                                    textColor = WeReadBlue
+                                )
+                            }
+
+                            if (currentSubCategories.isNotEmpty()) {
+                                LauncherEditableGrid(
+                                    items = currentSubCategories,
+                                    keySelector = { it.id },
+                                    columns = 4,
+                                    cellHeight = 36.dp,
+                                    isEditMode = isCategoryEditMode,
+                                    onEditModeChange = { isCategoryEditMode = it },
+                                    onNormalClick = { sub ->
+                                        selectedSubCategoryId = sub.id
+                                    },
+                                    onDeleteClick = { sub ->
+                                        if (selectedSubCategoryId == sub.id) selectedSubCategoryId = 0L
+                                        onArchiveCategory(sub.id)
+                                    },
+                                    onOrderCommitted = { orderedSubIds ->
+                                        onReorderCategories(activeLedgerId, orderedSubIds)
+                                    },
+                                    horizontalGap = 8.dp,
+                                    verticalGap = 8.dp,
+                                    cornerRadius = 10.dp
+                                ) { sub, _, isDragging ->
+                                    val isSelected = sub.id == selectedSubCategoryId
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(if (isSelected || isDragging) WeReadBlueSoft else WeReadCard)
+                                            .padding(horizontal = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = sub.name,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isSelected || isDragging) WeReadBlue else WeReadTextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -576,6 +685,30 @@ fun QuickRecordSheet(
                 showSaveAnother = editingTransaction == null
             )
         }
+    }
+
+    // 一级大类分级防误触删除二次确认弹窗
+    if (confirmDeletingParent != null) {
+        val target = confirmDeletingParent!!
+        AlertDialog(
+            onDismissRequest = { confirmDeletingParent = null },
+            containerColor = WeReadCard,
+            title = { Text("确认删除「${target.name}」？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = { Text("删除该一级分类将一并隐藏其下属的二级子类（已记历史账单不受影响）。", fontSize = 13.sp, color = WeReadTextSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onArchiveCategory(target.id)
+                        confirmDeletingParent = null
+                    }
+                ) { Text("确认删除", color = WeReadDangerRed, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeletingParent = null }) {
+                    Text("取消", color = WeReadTextSecondary)
+                }
+            }
+        )
     }
 
     if (showAccountPickerForSource != null) {

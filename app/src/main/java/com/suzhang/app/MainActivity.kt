@@ -192,6 +192,13 @@ class MainActivity : ComponentActivity() {
                             0 -> LedgerFeedScreen(
                                 uiState = uiState,
                                 onSelectLedger = viewModel::selectLedger,
+                                onSetDefaultLedger = { id ->
+                                    viewModel.setDefaultLedger(id) { ok ->
+                                        if (ok) {
+                                            Toast.makeText(context, "已切换为默认主账本", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
                                 onCreateLedger = { name, tpl -> viewModel.createLedger(name, tpl) },
                                 onPreviousMonth = viewModel::previousMonth,
                                 onNextMonth = viewModel::nextMonth,
@@ -297,6 +304,7 @@ class MainActivity : ComponentActivity() {
                                 onClearAllTransactions = { viewModel.clearAllTransactionsAndResetBalances() },
                                 onCreateLedger = { name, tpl -> viewModel.createLedger(name, tpl) },
                                 onSelectLedger = viewModel::selectLedger,
+                                onSetDefaultLedger = { id -> viewModel.setDefaultLedger(id) },
                                 onUpdateLedger = viewModel::updateLedgerDetails,
                                 onReorderLedgers = viewModel::reorderLedgers,
                                 onDeleteLedger = { id ->
@@ -312,6 +320,7 @@ class MainActivity : ComponentActivity() {
                                 onReorderCategories = viewModel::reorderCategories,
                                 onArchiveCategory = viewModel::archiveCategory,
                                 onCreateTag = { name -> viewModel.createTag(name) },
+                                onReorderTags = viewModel::reorderTags,
                                 onDeleteTag = viewModel::deleteTag,
                                 onExportCsv = viewModel::exportBillsToCsvUri,
                                 onImportCsv = viewModel::importBillsFromCsvUri,
@@ -397,6 +406,7 @@ class MainActivity : ComponentActivity() {
                             viewModel.createTag(name, onCreated = onCreated)
                         },
                         onReorderCategories = viewModel::reorderCategories,
+                        onArchiveCategory = viewModel::archiveCategory,
                         onLoadNoteSuggestions = viewModel::loadHistoricalNoteSuggestions
                     )
                 }

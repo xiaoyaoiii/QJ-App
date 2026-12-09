@@ -23,10 +23,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface LedgerDao {
-    @Query("SELECT * FROM ledgers ORDER BY isDefault DESC, sortOrder ASC, id ASC")
+    @Query("SELECT * FROM ledgers ORDER BY sortOrder ASC, isDefault DESC, id ASC")
     fun observeLedgers(): Flow<List<LedgerEntity>>
 
-    @Query("SELECT * FROM ledgers ORDER BY isDefault DESC, sortOrder ASC, id ASC")
+    @Query("SELECT * FROM ledgers ORDER BY sortOrder ASC, isDefault DESC, id ASC")
     suspend fun getAllLedgers(): List<LedgerEntity>
 
     @Query("SELECT * FROM ledgers WHERE id = :id LIMIT 1")
@@ -130,6 +130,9 @@ interface TagDao {
 
     @Update
     suspend fun updateTag(tag: TagEntity)
+
+    @Update
+    suspend fun updateTags(tags: List<TagEntity>)
 
     @Delete
     suspend fun deleteTag(tag: TagEntity)

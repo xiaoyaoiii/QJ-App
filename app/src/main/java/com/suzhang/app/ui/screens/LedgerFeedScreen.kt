@@ -13,11 +13,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,6 +43,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -86,6 +91,7 @@ import com.suzhang.app.util.MoneyUtils
 fun LedgerFeedScreen(
     uiState: MainUiState,
     onSelectLedger: (Long) -> Unit,
+    onSetDefaultLedger: (Long) -> Unit,
     onCreateLedger: (String, LedgerTemplateType) -> Unit,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
@@ -368,14 +374,19 @@ fun LedgerFeedScreen(
             mutableStateOf(current.maxAmountCents?.let { MoneyUtils.formatCents(it, withGrouping = false).removeSuffix(".00") } ?: "")
         }
 
+        val filterSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showFilterSheet = false },
+            sheetState = filterSheetState,
             containerColor = WeReadCard,
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -569,12 +580,44 @@ fun LedgerFeedScreen(
                         MinimalIconBadge(ledger.iconKey, ledger.colorIndex, size = 36.dp)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(ledger.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(ledger.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                if (ledger.isDefault) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "主账本",
+                                        fontSize = 10.sp,
+                                        color = WeReadBlue,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (chosen) WeReadCard else WeReadBlueSoft)
+                                            .padding(horizontal = 7.dp, vertical = 1.5.dp)
+                                    )
+                                }
+                            }
                             Text(
-                                text = if (ledger.isDefault) "默认日常账本" else "独立分类场景账本",
+                                text = if (ledger.isDefault) "默认主账本 · 汇总页记账默认归入" else "独立分类场景账本",
                                 fontSize = 12.sp,
                                 color = WeReadTextTertiary
                             )
+                        }
+                        if (!ledger.isDefault) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(WeReadCard)
+                                    .clickable {
+                                        onSetDefaultLedger(ledger.id)
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("设为主账本", fontSize = 11.sp, color = WeReadBlue, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (chosen) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                         }
                         if (chosen) {
                             Text("当前", fontSize = 12.sp, color = WeReadBlue, fontWeight = FontWeight.SemiBold)

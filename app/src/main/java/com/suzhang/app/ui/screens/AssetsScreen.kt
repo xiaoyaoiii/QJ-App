@@ -63,7 +63,7 @@ import com.suzhang.app.data.local.entity.AccountType
 import com.suzhang.app.data.local.entity.TransactionType
 import com.suzhang.app.data.local.entity.TransactionWithDetails
 import com.suzhang.app.ui.MainUiState
-import com.suzhang.app.ui.components.DraggableHandleColumn
+import com.suzhang.app.ui.components.LauncherEditableGrid
 import com.suzhang.app.ui.components.MinimalIconBadge
 import com.suzhang.app.ui.components.MinimalIconCatalog
 import com.suzhang.app.ui.components.WeReadCapsuleChip
@@ -111,8 +111,8 @@ fun AssetsScreen(
     var accountEditorTarget by remember { mutableStateOf<Pair<AccountEntity?, AccountType>?>(null) }
     var deletingAccount by remember { mutableStateOf<AccountEntity?>(null) }
 
-    var isSortingDebit by remember { mutableStateOf(false) }
-    var isSortingCredit by remember { mutableStateOf(false) }
+    var isEditingDebit by remember { mutableStateOf(false) }
+    var isEditingCredit by remember { mutableStateOf(false) }
 
     // 确保 activeAccountDetail 跟随数据库最新值刷新（改名/平账后实时更新）
     val refreshedActiveAccount = remember(activeAccountDetail, uiState.accounts) {
@@ -219,34 +219,36 @@ fun AssetsScreen(
                 }
             }
 
-            // 2. 普通资金账户分组卡片（支持组内新增、拖拽排序、点击查看专属明细与编辑删除）
+            // 2. 普通资金账户分组卡片（长按进入微晃动带 × 编辑态：丝滑上下拖动让位或点 × 安全删除）
             item(key = "debit_group") {
                 AccountSectionCard(
                     title = "资金账户",
-                    subtitle = "点击查看流水、校准余额、编辑或删除；点右侧可新增或拖动排序",
+                    subtitle = "单击查看流水与编辑校准；长按账户进入拖动排序与删除模式",
                     accounts = uiState.debitAccounts,
                     hideAmounts = uiState.hideAmounts,
                     isCreditGroup = false,
-                    isSorting = isSortingDebit,
-                    onToggleSort = { isSortingDebit = !isSortingDebit },
+                    isEditMode = isEditingDebit,
+                    onEditModeChange = { isEditingDebit = it },
                     onAddClick = { accountEditorTarget = null to AccountType.DEBIT },
                     onReorderCommitted = onReorderAccounts,
+                    onDeleteAccount = { deletingAccount = it },
                     onAccountClick = { activeAccountDetail = it }
                 )
             }
 
-            // 3. 信用账户分组卡片（支持组内新增、拖拽排序、点击查看明细、还款及编辑删除）
+            // 3. 信用账户分组卡片（长按进入微晃动带 × 编辑态：丝滑上下拖动让位或点 × 安全删除）
             item(key = "credit_group") {
                 AccountSectionCard(
                     title = "信用账户",
-                    subtitle = "显示当前待还欠款，支持新增信用卡/白条、编辑删除及一键还款",
+                    subtitle = "单击查看流水或一键还款；长按账户进入拖动排序与删除模式",
                     accounts = uiState.creditAccounts,
                     hideAmounts = uiState.hideAmounts,
                     isCreditGroup = true,
-                    isSorting = isSortingCredit,
-                    onToggleSort = { isSortingCredit = !isSortingCredit },
+                    isEditMode = isEditingCredit,
+                    onEditModeChange = { isEditingCredit = it },
                     onAddClick = { accountEditorTarget = null to AccountType.CREDIT },
                     onReorderCommitted = onReorderAccounts,
+                    onDeleteAccount = { deletingAccount = it },
                     onAccountClick = { activeAccountDetail = it }
                 )
             }
@@ -782,10 +784,11 @@ private fun AccountSectionCard(
     accounts: List<AccountEntity>,
     hideAmounts: Boolean,
     isCreditGroup: Boolean,
-    isSorting: Boolean,
-    onToggleSort: () -> Unit,
+    isEditMode: Boolean,
+    onEditModeChange: (Boolean) -> Unit,
     onAddClick: () -> Unit,
     onReorderCommitted: (List<Long>) -> Unit,
+    onDeleteAccount: (AccountEntity) -> Unit,
     onAccountClick: (AccountEntity) -> Unit
 ) {
     WeReadWhiteCard(contentPadding = PaddingValues(vertical = 14.dp)) {
@@ -800,28 +803,16 @@ private fun AccountSectionCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(subtitle, fontSize = 11.sp, color = WeReadTextTertiary)
             }
-            if (accounts.size >= 2) {
-                Row(
+            if (isEditMode) {
+                Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (isSorting) WeReadBlueSoft else WeReadSurfaceGray)
-                        .clickable(onClick = onToggleSort)
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .background(WeReadBlue)
+                        .clickable { onEditModeChange(false) }
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.SwapVert,
-                        contentDescription = "排序",
-                        tint = if (isSorting) WeReadBlue else WeReadTextSecondary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(
-                        text = if (isSorting) "完成" else "排序",
-                        fontSize = 11.sp,
-                        color = if (isSorting) WeReadBlue else WeReadTextSecondary,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text("完成", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
                 }
                 Spacer(modifier = Modifier.width(6.dp))
             }
@@ -848,38 +839,32 @@ private fun AccountSectionCard(
                 color = WeReadTextTertiary,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
             )
-        } else if (isSorting) {
-            Box(modifier = Modifier.padding(horizontal = 12.dp)) {
-                DraggableHandleColumn(
-                    items = accounts,
-                    keySelector = { it.id },
-                    onOrderCommitted = onReorderCommitted
-                ) { acc ->
-                    MinimalIconBadge(acc.iconKey, acc.colorIndex, size = 34.dp)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = acc.name,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = MoneyUtils.formatCents(acc.balanceCents, hideAmounts),
-                        style = TabularNumberStyles.SubAmount,
-                        color = WeReadTextTertiary
-                    )
-                }
-            }
         } else {
-            accounts.forEachIndexed { index, acc ->
-                if (index > 0) {
-                    WeReadThinDivider(modifier = Modifier.padding(start = 66.dp, end = 16.dp))
-                }
+            LauncherEditableGrid(
+                items = accounts,
+                keySelector = { it.id },
+                columns = 1,
+                cellHeight = 62.dp,
+                isEditMode = isEditMode,
+                onEditModeChange = onEditModeChange,
+                onNormalClick = onAccountClick,
+                onDeleteClick = onDeleteAccount,
+                onOrderCommitted = onReorderCommitted,
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalGap = 6.dp,
+                cornerRadius = 12.dp
+            ) { acc, editing, isDragging ->
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onAccountClick(acc) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .fillMaxSize()
+                        .background(
+                            when {
+                                isDragging -> WeReadBlueSoft
+                                editing -> WeReadBackground
+                                else -> WeReadCard
+                            }
+                        )
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     MinimalIconBadge(acc.iconKey, acc.colorIndex, size = 38.dp)
@@ -896,7 +881,8 @@ private fun AccountSectionCard(
                     Text(
                         text = MoneyUtils.formatCents(acc.balanceCents, hideAmounts),
                         style = TabularNumberStyles.ListAmount,
-                        color = if (isCreditGroup && acc.balanceCents > 0L) WeReadDangerRed else WeReadTextPrimary
+                        color = if (isCreditGroup && acc.balanceCents > 0L) WeReadDangerRed else WeReadTextPrimary,
+                        modifier = Modifier.padding(end = if (editing) 16.dp else 0.dp)
                     )
                 }
             }

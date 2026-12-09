@@ -902,6 +902,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setDefaultLedger(
+        ledgerId: Long,
+        switchImmediately: Boolean = true,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val ok = repository.setDefaultLedger(ledgerId)
+            if (ok && switchImmediately && uiState.value.selectedLedgerId != UserPreferencesRepository.ALL_LEDGERS_ID) {
+                prefsRepo.setSelectedLedgerId(ledgerId)
+            }
+            onResult(ok)
+        }
+    }
+
     fun deleteCustomLedger(ledgerId: Long, onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             val ok = repository.deleteCustomLedger(ledgerId)
@@ -1026,6 +1040,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTag(tag: TagEntity) {
         viewModelScope.launch { repository.deleteTag(tag) }
+    }
+
+    fun reorderTags(orderedIds: List<Long>) {
+        viewModelScope.launch { repository.reorderTags(orderedIds) }
     }
 
     // --- V1.1: CSV 账单导出与导入 ---

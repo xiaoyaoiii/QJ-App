@@ -1,90 +1,133 @@
 package com.suzhang.app.ui.components
 
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import com.suzhang.app.data.local.entity.CategoryEntity
 import com.suzhang.app.ui.theme.LocalHapticEnabled
 import com.suzhang.app.ui.theme.WeReadBlue
 import com.suzhang.app.ui.theme.WeReadBlueSoft
-import com.suzhang.app.ui.theme.WeReadCard
-import com.suzhang.app.ui.theme.WeReadTextSecondary
-import com.suzhang.app.ui.theme.WeReadTextTertiary
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * 通用纵向手柄拖拽排序列表：
- * 按住右侧「≡」手柄即可顺滑上下拖动排序（带触感微震反馈，且不与外部滚动手势冲突），松手自动持久化顺序。
+ * 类手机桌面图标 / 频道网格编辑拖拽容器（支持 columns = 1 单列卡片列表，或 columns = 3 / 4 多列小框网格）：
+ *
+ * 核心特性：
+ * 1. 手势统一绑定在【静止不动的父容器 Box】上，彻底消除子项换位导致的局部坐标回弹震荡，120Hz 丝滑跟手；
+ * 2. 平时（isEditMode = false）：单击触发 onNormalClick，正常滚动不误触；长按立即震动进入编辑态，且当前手指不松开即可直接连贯拖走；
+ * 3. 编辑态（isEditMode = true）：所有小框呈极克制的桌面微晃动 + 柔和浅蓝细框 + 右上角精致小圆「×」角标；
+ *    - 按住任意小框直接丝滑拖动，周围其他小框通过弹簧动画平滑自动让位；
+ *    - 点击右上角小「×」触发 onDeleteClick；
+ *    - 编辑态下轻点小框中间不弹改名框，零误触干扰；支持系统返回键退出编辑态。
  */
 @Composable
-fun <T> DraggableHandleColumn(
+fun <T> LauncherEditableGrid(
     items: List<T>,
     keySelector: (T) -> Long,
+    columns: Int,
+    cellHeight: Dp,
+    isEditMode: Boolean,
+    onEditModeChange: (Boolean) -> Unit,
+    onNormalClick: (T) -> Unit,
+    onDeleteClick: (T) -> Unit,
     onOrderCommitted: (List<Long>) -> Unit,
     modifier: Modifier = Modifier,
-    itemHeight: Dp = 54.dp,
-    itemSpacing: Dp = 8.dp,
-    rowContent: @Composable RowScope.(T) -> Unit
+    horizontalGap: Dp = 8.dp,
+    verticalGap: Dp = 8.dp,
+    cornerRadius: Dp = 12.dp,
+    jiggleDegrees: Float = if (columns == 1) 0.55f else 1.35f,
+    cellContent: @Composable BoxScope.(item: T, isEditing: Boolean, isDragging: Boolean) -> Unit
 ) {
+    val safeColumns = columns.coerceAtLeast(1)
     val view = LocalView.current
     val hapticEnabled = LocalHapticEnabled.current
     val density = LocalDensity.current
-    val stridePx = with(density) { (itemHeight + itemSpacing).toPx() }
 
-    val workingList = remember { mutableStateListOf<T>() }
-    var draggingIndex by remember { mutableIntStateOf(-1) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val cellHeightPx = with(density) { cellHeight.toPx() }
+    val hGapPx = with(density) { horizontalGap.toPx() }
+    val vGapPx = with(density) { verticalGap.toPx() }
+    val deleteHitRadiusPx = with(density) { 18.dp.toPx() }
+    val dragSlopPx = with(density) { 5.dp.toPx() }
 
+    val workingList = remember { mutableStateListOf<T>().apply { addAll(items) } }
+    var draggingKey by remember { mutableStateOf<Long?>(null) }
+    var draggedTopLeft by remember { mutableStateOf(Offset.Zero) }
+    var containerWidthPx by remember { mutableFloatStateOf(0f) }
+
+    // 同步外部数据列表（仅在未处于手指拖拽途中时同步，防止拖拽中被旧快照打断）
     LaunchedEffect(items) {
-        if (draggingIndex == -1) {
+        if (draggingKey == null) {
             workingList.clear()
             workingList.addAll(items)
         }
     }
 
+    BackHandler(enabled = isEditMode) {
+        onEditModeChange(false)
+    }
+
+    val currentEditMode by rememberUpdatedState(isEditMode)
+    val currentOnEditModeChange by rememberUpdatedState(onEditModeChange)
+    val currentOnNormalClick by rememberUpdatedState(onNormalClick)
+    val currentOnDeleteClick by rememberUpdatedState(onDeleteClick)
+    val currentOnOrderCommitted by rememberUpdatedState(onOrderCommitted)
+    val currentKeySelector by rememberUpdatedState(keySelector)
+
     fun hapticTick(longPress: Boolean = false) {
         if (hapticEnabled) {
             view.performHapticFeedback(
@@ -93,357 +136,309 @@ fun <T> DraggableHandleColumn(
         }
     }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(itemSpacing)
-    ) {
-        workingList.forEachIndexed { index, item ->
-            val itemKey = keySelector(item)
-            val isDragging = index == draggingIndex
+    val cellWidthPx = if (containerWidthPx > 0f) {
+        ((containerWidthPx - hGapPx * (safeColumns - 1)) / safeColumns.toFloat()).coerceAtLeast(1f)
+    } else {
+        1f
+    }
+    val cellWidthDp = with(density) { cellWidthPx.toDp() }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(itemHeight)
-                    .zIndex(if (isDragging) 10f else 0f)
-                    .graphicsLayer {
-                        translationY = if (isDragging) dragOffsetY else 0f
-                        scaleX = if (isDragging) 1.02f else 1f
-                        scaleY = if (isDragging) 1.02f else 1f
-                    }
-                    .then(
-                        if (isDragging) {
-                            Modifier
-                                .shadow(6.dp, RoundedCornerShape(12.dp))
-                                .border(1.2.dp, WeReadBlue, RoundedCornerShape(12.dp))
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (isDragging) WeReadBlueSoft else WeReadCard)
-                    .padding(start = 12.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+    val rowCount = if (workingList.isEmpty()) 0 else (workingList.size + safeColumns - 1) / safeColumns
+    val totalHeightDp = if (rowCount == 0) {
+        0.dp
+    } else {
+        cellHeight * rowCount + verticalGap * (rowCount - 1)
+    }
+
+    fun slotTopLeftPx(slotIndex: Int): Offset {
+        val c = slotIndex % safeColumns
+        val r = slotIndex / safeColumns
+        return Offset(
+            x = c * (cellWidthPx + hGapPx),
+            y = r * (cellHeightPx + vGapPx)
+        )
+    }
+
+    fun badgeCenterPx(slotIndex: Int): Offset {
+        val topLeft = slotTopLeftPx(slotIndex)
+        return Offset(
+            x = topLeft.x + cellWidthPx - with(density) { 11.5.dp.toPx() },
+            y = topLeft.y + with(density) { 11.5.dp.toPx() }
+        )
+    }
+
+    fun hitTestDeleteBadgeIndex(pos: Offset): Int {
+        if (workingList.isEmpty() || containerWidthPx <= 0f) return -1
+        var bestIdx = -1
+        var bestDist = deleteHitRadiusPx
+        for (idx in workingList.indices) {
+            val center = badgeCenterPx(idx)
+            val d = hypot(pos.x - center.x, pos.y - center.y)
+            if (d <= bestDist) {
+                bestDist = d
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    fun hitTestSlotIndex(pos: Offset): Int {
+        if (workingList.isEmpty() || containerWidthPx <= 0f) return -1
+        for (idx in workingList.indices) {
+            val topLeft = slotTopLeftPx(idx)
+            if (pos.x >= topLeft.x &&
+                pos.x <= topLeft.x + cellWidthPx &&
+                pos.y >= topLeft.y &&
+                pos.y <= topLeft.y + cellHeightPx
             ) {
-                rowContent(item)
+                return idx
+            }
+        }
+        return -1
+    }
 
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .pointerInput(itemKey, workingList.size) {
-                            detectDragGestures(
-                                onDragStart = {
-                                    val curIdx = workingList.indexOfFirst { keySelector(it) == itemKey }
-                                    if (curIdx >= 0) {
-                                        draggingIndex = curIdx
-                                        dragOffsetY = 0f
-                                        hapticTick(longPress = true)
-                                    }
-                                },
-                                onDragCancel = {
-                                    if (draggingIndex >= 0) {
-                                        onOrderCommitted(workingList.map(keySelector))
-                                    }
-                                    draggingIndex = -1
-                                    dragOffsetY = 0f
-                                },
-                                onDragEnd = {
-                                    if (draggingIndex >= 0) {
-                                        onOrderCommitted(workingList.map(keySelector))
-                                    }
-                                    draggingIndex = -1
-                                    dragOffsetY = 0f
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val curIdx = draggingIndex
-                                    if (curIdx < 0) return@detectDragGestures
-                                    dragOffsetY += dragAmount.y
-                                    val threshold = stridePx * 0.55f
-                                    if (dragOffsetY > threshold && curIdx < workingList.lastIndex) {
-                                        val moved = workingList.removeAt(curIdx)
-                                        workingList.add(curIdx + 1, moved)
-                                        draggingIndex = curIdx + 1
-                                        dragOffsetY -= stridePx
-                                        hapticTick()
-                                    } else if (dragOffsetY < -threshold && curIdx > 0) {
-                                        val moved = workingList.removeAt(curIdx)
-                                        workingList.add(curIdx - 1, moved)
-                                        draggingIndex = curIdx - 1
-                                        dragOffsetY += stridePx
-                                        hapticTick()
-                                    }
-                                }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DragHandle,
-                        contentDescription = "按住拖动排序",
-                        tint = if (isDragging) WeReadBlue else WeReadTextTertiary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+    fun updateSlotSwapByCenter(activeKey: Long, currentTopLeft: Offset) {
+        val curIdx = workingList.indexOfFirst { currentKeySelector(it) == activeKey }
+        if (curIdx < 0) return
+        val center = Offset(
+            x = currentTopLeft.x + cellWidthPx * 0.5f,
+            y = currentTopLeft.y + cellHeightPx * 0.5f
+        )
+        val strideX = cellWidthPx + hGapPx
+        val strideY = cellHeightPx + vGapPx
+        val targetCol = (center.x / strideX).toInt().coerceIn(0, safeColumns - 1)
+        val maxRow = ((workingList.size - 1) / safeColumns).coerceAtLeast(0)
+        val targetRow = (center.y / strideY).toInt().coerceIn(0, maxRow)
+        val targetIdx = (targetRow * safeColumns + targetCol).coerceIn(0, workingList.lastIndex)
+
+        if (targetIdx != curIdx) {
+            // 中心进入目标格子核心区（80% 区域）才触发换位，彻底杜绝边缘往返抖动
+            val targetOrigin = slotTopLeftPx(targetIdx)
+            val targetCenter = Offset(
+                x = targetOrigin.x + cellWidthPx * 0.5f,
+                y = targetOrigin.y + cellHeightPx * 0.5f
+            )
+            val withinCoreX = abs(center.x - targetCenter.x) <= cellWidthPx * 0.42f
+            val withinCoreY = abs(center.y - targetCenter.y) <= cellHeightPx * 0.42f
+            if (withinCoreX && withinCoreY) {
+                val moved = workingList.removeAt(curIdx)
+                workingList.add(targetIdx, moved)
+                hapticTick(longPress = false)
             }
         }
     }
-}
 
-/**
- * 记账面板 4 列分类网格（单击零延迟秒选，长按直接就地二维拖拽换位置！）。
- */
-@Composable
-fun DraggableCategoryFourGrid(
-    categories: List<CategoryEntity>,
-    selectedCategoryId: Long,
-    onSelectCategory: (CategoryEntity) -> Unit,
-    onOrderCommitted: (List<Long>) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
-    val density = LocalDensity.current
+    // 单个共享的桌面微晃动动画器（仅在编辑态激活微角度，平时 0 开销）
+    val infiniteTransition = rememberInfiniteTransition(label = "launcher_jiggle")
+    val jigglePhase by infiniteTransition.animateFloat(
+        initialValue = -1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 145, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "jiggle_phase"
+    )
 
-    val workingList = remember { mutableStateListOf<CategoryEntity>() }
-    var draggingId by remember { mutableStateOf<Long?>(null) }
-    var dragOffset by remember { mutableStateOf(Offset.Zero) }
-    var gridWidthPx by remember { mutableFloatStateOf(1f) }
+    if (workingList.isEmpty()) return
 
-    val rowHeightDp = 70.dp
-    val rowSpacingDp = 8.dp
-    val rowStridePx = with(density) { (rowHeightDp + rowSpacingDp).toPx() }
-
-    LaunchedEffect(categories) {
-        if (draggingId == null) {
-            workingList.clear()
-            workingList.addAll(categories)
-        }
-    }
-
-    fun hapticTick(longPress: Boolean = false) {
-        if (hapticEnabled) {
-            view.performHapticFeedback(
-                if (longPress) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.KEYBOARD_TAP
-            )
-        }
-    }
-
-    val columns = 4
-    val rowCount = (workingList.size + columns - 1) / columns
-
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .onSizeChanged { size ->
-                if (size.width > 0) gridWidthPx = size.width.toFloat()
+            .height(totalHeightDp)
+            .onSizeChanged { sz ->
+                if (sz.width > 0) containerWidthPx = sz.width.toFloat()
             }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(rowSpacingDp)
-    ) {
-        for (rowIdx in 0 until rowCount) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                for (colIdx in 0 until columns) {
-                    val flatIdx = rowIdx * columns + colIdx
-                    val cat = workingList.getOrNull(flatIdx)
-                    if (cat == null) {
-                        Spacer(modifier = Modifier.weight(1f))
+            .pointerInput(safeColumns, cellHeightPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+
+                    if (currentEditMode) {
+                        // 1. 编辑态下优先精确命中右上角「×」删除角标
+                        val badgeIdx = hitTestDeleteBadgeIndex(startPos)
+                        if (badgeIdx >= 0) {
+                            val badgeItem = workingList[badgeIdx]
+                            down.consume()
+                            var releasedCleanly = true
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                if ((change.position - startPos).getDistance() > dragSlopPx * 2.8f) {
+                                    releasedCleanly = false
+                                }
+                                change.consume()
+                            }
+                            if (releasedCleanly) {
+                                hapticTick(longPress = false)
+                                currentOnDeleteClick(badgeItem)
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        // 2. 编辑态下按住小框本体立即接管手势（防止底部抽屉下滑关闭抢手势），移动即丝滑拖动
+                        val hitIdx = hitTestSlotIndex(startPos)
+                        if (hitIdx < 0) return@awaitEachGesture
+                        val hitItem = workingList[hitIdx]
+                        val hitKey = currentKeySelector(hitItem)
+                        down.consume()
+
+                        var startedDragging = false
+                        var accumDelta = Offset.Zero
+                        val initialSlotOrigin = slotTopLeftPx(hitIdx)
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            val step = change.positionChange()
+                            change.consume()
+                            accumDelta += step
+                            if (!startedDragging && accumDelta.getDistance() > dragSlopPx) {
+                                startedDragging = true
+                                draggingKey = hitKey
+                                draggedTopLeft = initialSlotOrigin + accumDelta
+                                hapticTick(longPress = false)
+                            } else if (startedDragging) {
+                                draggedTopLeft += step
+                                updateSlotSwapByCenter(hitKey, draggedTopLeft)
+                            }
+                        }
+
+                        if (startedDragging) {
+                            draggingKey = null
+                            currentOnOrderCommitted(workingList.map(currentKeySelector))
+                        }
                     } else {
-                        val isSelected = cat.id == selectedCategoryId
-                        val isDragging = cat.id == draggingId
-                        val colStridePx = (gridWidthPx / columns.toFloat()).coerceAtLeast(1f)
+                        // 3. 普通态：命中格子后等待长按；若未达长按且未发生外部滚动消费，则视为普通单击
+                        val hitIdx = hitTestSlotIndex(startPos)
+                        if (hitIdx < 0) return@awaitEachGesture
+                        val hitItem = workingList[hitIdx]
+                        val hitKey = currentKeySelector(hitItem)
+                        val longPress = awaitLongPressOrCancellation(down.id)
+                        if (longPress != null) {
+                            // 触发长按 -> 立即切入微晃动编辑态，且手指不抬起直接连贯开始拖拽！
+                            longPress.consume()
+                            hapticTick(longPress = true)
+                            currentOnEditModeChange(true)
 
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(rowHeightDp)
-                                .zIndex(if (isDragging) 20f else 0f)
-                                .graphicsLayer {
-                                    translationX = if (isDragging) dragOffset.x else 0f
-                                    translationY = if (isDragging) dragOffset.y else 0f
-                                    scaleX = if (isDragging) 1.12f else 1f
-                                    scaleY = if (isDragging) 1.12f else 1f
+                            val curSlot = workingList.indexOfFirst { currentKeySelector(it) == hitKey }
+                            if (curSlot >= 0) {
+                                draggingKey = hitKey
+                                draggedTopLeft = slotTopLeftPx(curSlot) + (longPress.position - startPos)
+
+                                drag(longPress.id) { change ->
+                                    val step = change.positionChange()
+                                    change.consume()
+                                    draggedTopLeft += step
+                                    updateSlotSwapByCenter(hitKey, draggedTopLeft)
                                 }
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isDragging) WeReadBlueSoft else androidx.compose.ui.graphics.Color.Transparent)
-                                .clickable { onSelectCategory(cat) }
-                                .pointerInput(cat.id, workingList.size, colStridePx) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = {
-                                            draggingId = cat.id
-                                            dragOffset = Offset.Zero
-                                            hapticTick(longPress = true)
-                                        },
-                                        onDragCancel = {
-                                            if (draggingId != null) {
-                                                onOrderCommitted(workingList.map { it.id })
-                                            }
-                                            draggingId = null
-                                            dragOffset = Offset.Zero
-                                        },
-                                        onDragEnd = {
-                                            if (draggingId != null) {
-                                                onOrderCommitted(workingList.map { it.id })
-                                            }
-                                            draggingId = null
-                                            dragOffset = Offset.Zero
-                                        },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            val curIdx = workingList.indexOfFirst { it.id == cat.id }
-                                            if (curIdx < 0) return@detectDragGesturesAfterLongPress
 
-                                            dragOffset += dragAmount
-                                            val curCol = curIdx % columns
-                                            val curRow = curIdx / columns
-                                            val deltaCols = (dragOffset.x / colStridePx).roundToInt()
-                                            val deltaRows = (dragOffset.y / rowStridePx).roundToInt()
-
-                                            if (deltaCols != 0 || deltaRows != 0) {
-                                                val targetCol = (curCol + deltaCols).coerceIn(0, columns - 1)
-                                                val maxRow = ((workingList.size - 1) / columns).coerceAtLeast(0)
-                                                val targetRow = (curRow + deltaRows).coerceIn(0, maxRow)
-                                                val targetIdx = (targetRow * columns + targetCol).coerceIn(0, workingList.lastIndex)
-
-                                                if (targetIdx != curIdx) {
-                                                    val actualNewCol = targetIdx % columns
-                                                    val actualNewRow = targetIdx / columns
-                                                    val movedItem = workingList.removeAt(curIdx)
-                                                    workingList.add(targetIdx, movedItem)
-                                                    dragOffset -= Offset(
-                                                        x = (actualNewCol - curCol) * colStridePx,
-                                                        y = (actualNewRow - curRow) * rowStridePx
-                                                    )
-                                                    hapticTick()
-                                                }
-                                            }
-                                        }
-                                    )
-                                }
-                                .padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            MinimalIconBadge(
-                                iconKey = cat.iconKey,
-                                colorIndex = cat.colorIndex,
-                                size = 38.dp,
-                                selected = isSelected || isDragging
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = cat.name,
-                                fontSize = 12.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isSelected || isDragging) WeReadBlue else WeReadTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                                draggingKey = null
+                                currentOnOrderCommitted(workingList.map(currentKeySelector))
+                            }
+                        } else {
+                            // 未触发长按：确认手指没有滑动滚动，才触发常规单击
+                            val lastChange = currentEvent.changes.firstOrNull { it.id == down.id }
+                            val movedDist = lastChange?.let { (it.position - startPos).getDistance() } ?: 0f
+                            val consumedByScroll = lastChange?.isConsumed == true
+                            if (!consumedByScroll && movedDist <= dragSlopPx * 2.2f && lastChange?.pressed == false) {
+                                currentOnNormalClick(hitItem)
+                            }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-/**
- * 记账面板横向二级子类胶囊条（单击秒选，长按可左右拖动调换二级子类顺序！）。
- */
-@Composable
-fun DraggableSubCategoryRow(
-    subCategories: List<CategoryEntity>,
-    selectedSubId: Long,
-    onSelectSub: (CategoryEntity) -> Unit,
-    onOrderCommitted: (List<Long>) -> Unit
-) {
-    val view = LocalView.current
-    val hapticEnabled = LocalHapticEnabled.current
-    val density = LocalDensity.current
-    val approxChipStridePx = with(density) { 74.dp.toPx() }
-
-    val workingList = remember { mutableStateListOf<CategoryEntity>() }
-    var draggingId by remember { mutableStateOf<Long?>(null) }
-    var dragOffsetX by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(subCategories) {
-        if (draggingId == null) {
-            workingList.clear()
-            workingList.addAll(subCategories)
-        }
-    }
-
-    fun hapticTick(longPress: Boolean = false) {
-        if (hapticEnabled) {
-            view.performHapticFeedback(
-                if (longPress) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.KEYBOARD_TAP
-            )
-        }
-    }
-
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        workingList.forEach { sub ->
-            val isDragging = sub.id == draggingId
-            val isSelected = sub.id == selectedSubId
+        if (containerWidthPx > 0f) {
+            workingList.forEachIndexed { slotIndex, item ->
+                val itemKey = keySelector(item)
+                key(itemKey) {
+                    val isThisDragging = draggingKey == itemKey
+                    val targetSlotPx = slotTopLeftPx(slotIndex)
+                    val animatedSlotPx by animateOffsetAsState(
+                        targetValue = targetSlotPx,
+                        animationSpec = spring(
+                            dampingRatio = 0.82f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "slot_spring_shift"
+                    )
 
-            Box(
-                modifier = Modifier
-                    .zIndex(if (isDragging) 15f else 0f)
-                    .graphicsLayer {
-                        translationX = if (isDragging) dragOffsetX else 0f
-                        scaleX = if (isDragging) 1.08f else 1f
-                        scaleY = if (isDragging) 1.08f else 1f
+                    val displayOffsetPx = if (isThisDragging) draggedTopLeft else animatedSlotPx
+                    val paritySign = if ((itemKey and 1L) == 0L) 1f else -1f
+                    val rotationAngle = if (isEditMode && !isThisDragging) {
+                        jigglePhase * jiggleDegrees * paritySign
+                    } else {
+                        0f
                     }
-                    .pointerInput(sub.id, workingList.size) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = {
-                                draggingId = sub.id
-                                dragOffsetX = 0f
-                                hapticTick(longPress = true)
-                            },
-                            onDragCancel = {
-                                if (draggingId != null) onOrderCommitted(workingList.map { it.id })
-                                draggingId = null
-                                dragOffsetX = 0f
-                            },
-                            onDragEnd = {
-                                if (draggingId != null) onOrderCommitted(workingList.map { it.id })
-                                draggingId = null
-                                dragOffsetX = 0f
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                val curIdx = workingList.indexOfFirst { it.id == sub.id }
-                                if (curIdx < 0) return@detectDragGesturesAfterLongPress
-                                dragOffsetX += dragAmount.x
-                                val threshold = approxChipStridePx * 0.6f
-                                if (dragOffsetX > threshold && curIdx < workingList.lastIndex) {
-                                    val moved = workingList.removeAt(curIdx)
-                                    workingList.add(curIdx + 1, moved)
-                                    dragOffsetX -= approxChipStridePx
-                                    hapticTick()
-                                } else if (dragOffsetX < -threshold && curIdx > 0) {
-                                    val moved = workingList.removeAt(curIdx)
-                                    workingList.add(curIdx - 1, moved)
-                                    dragOffsetX += approxChipStridePx
-                                    hapticTick()
-                                }
+
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = displayOffsetPx.x.roundToInt(),
+                                    y = displayOffsetPx.y.roundToInt()
+                                )
                             }
-                        )
+                            .width(cellWidthDp)
+                            .height(cellHeight)
+                            .zIndex(if (isThisDragging) 30f else 0f)
+                            .graphicsLayer {
+                                rotationZ = rotationAngle
+                                scaleX = if (isThisDragging) 1.07f else 1f
+                                scaleY = if (isThisDragging) 1.07f else 1f
+                            }
+                            .then(
+                                if (isThisDragging) {
+                                    Modifier
+                                        .shadow(8.dp, RoundedCornerShape(cornerRadius))
+                                        .border(1.4.dp, WeReadBlue, RoundedCornerShape(cornerRadius))
+                                        .clip(RoundedCornerShape(cornerRadius))
+                                        .background(WeReadBlueSoft)
+                                } else if (isEditMode) {
+                                    Modifier
+                                        .border(
+                                            width = 1.dp,
+                                            color = WeReadBlue.copy(alpha = 0.42f),
+                                            shape = RoundedCornerShape(cornerRadius)
+                                        )
+                                        .clip(RoundedCornerShape(cornerRadius))
+                                } else {
+                                    Modifier.clip(RoundedCornerShape(cornerRadius))
+                                }
+                            )
+                    ) {
+                        cellContent(item, isEditMode, isThisDragging)
+
+                        // 编辑态右上角精致小圆「×」删除角标
+                        if (isEditMode) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 3.dp, end = 3.dp)
+                                    .size(17.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF8C919E).copy(alpha = 0.88f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "删除",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        }
                     }
-            ) {
-                WeReadCapsuleChip(
-                    text = sub.name,
-                    selected = isSelected || isDragging,
-                    onClick = { onSelectSub(sub) },
-                    backgroundColor = if (isSelected || isDragging) WeReadBlueSoft else WeReadCard
-                )
+                }
             }
         }
     }

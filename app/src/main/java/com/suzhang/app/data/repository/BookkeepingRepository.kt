@@ -382,6 +382,32 @@ class BookkeepingRepository(private val db: AppDatabase) {
         }
     }
 
+    /**
+     * 重设默认主账本：
+     * 将指定账本设为唯一默认主账本（isDefault = true）并平滑置顶，
+     * 原默认主账本自动转为普通账本（可自由调整顺序或删除）。
+     */
+    suspend fun setDefaultLedger(ledgerId: Long): Boolean {
+        return db.withTransaction {
+            val all = ledgerDao.getAllLedgers()
+            val target = all.firstOrNull { it.id == ledgerId } ?: return@withTransaction false
+            if (target.isDefault && all.count { it.isDefault } == 1) return@withTransaction true
+
+            val updated = buildList {
+                add(target.copy(isDefault = true, sortOrder = 0))
+                var nextOrder = 1
+                for (item in all) {
+                    if (item.id != ledgerId) {
+                        add(item.copy(isDefault = false, sortOrder = nextOrder))
+                        nextOrder += 1
+                    }
+                }
+            }
+            ledgerDao.updateLedgers(updated)
+            true
+        }
+    }
+
     suspend fun deleteCustomLedger(ledgerId: Long): Boolean {
         return db.withTransaction {
             val all = ledgerDao.getAllLedgers()
@@ -610,5 +636,17 @@ class BookkeepingRepository(private val db: AppDatabase) {
 
     suspend fun deleteTag(tag: TagEntity) {
         tagDao.deleteTag(tag)
+    }
+
+    suspend fun reorderTags(orderedIds: List<Long>) {
+        db.withTransaction {
+            val map = tagDao.getAllTags().associateBy { it.id }
+            val updated = orderedIds.mapIndexedNotNull { idx, id ->
+                map[id]?.copy(sortOrder = idx)
+            }
+            if (updated.isNotEmpty()) {
+                tagDao.updateTags(updated)
+            }
+        }
     }
 }
